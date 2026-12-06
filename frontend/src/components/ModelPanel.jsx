@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { POSTURES, postureOf, tierOf } from '../postures';
+import { DUAL_ORDER, POSTURES, postureOf, tierOf } from '../postures';
 
 /* Fixed order, so bars never jump around as the ranking changes. */
 const ORDER = ['upright', 'lean_left', 'lean_right', 'lean_forward', 'slouch_back',
@@ -11,6 +11,8 @@ const METRICS = [
   ['balanced_acc', 'Balanced acc.'],
   ['hold_acc', 'Hold-out acc.'],
   ['acc_nc_merged', 'Acc. · no-contact merged'],
+  ['real_macro_f1', 'Macro F1 · real person'],
+  ['smoothed_real_macro_f1', 'Macro F1 · real, smoothed'],
 ];
 
 const pct = (v, d = 0) => (v == null ? '—' : `${(v * 100).toFixed(d)}%`);
@@ -22,9 +24,12 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
   const p = postureOf(stable);
   const tier = tierOf(stable);
   const isSvm = meta?.scoreKind === 'votes';
+  const isRule = meta?.scoreKind === 'rule';
 
-  const classes = ORDER.filter((c) =>
-    meta?.classes?.includes(c) || (c === 'no_contact' && mode === 'backrest'));
+  const dual = mode === 'dual';
+  const classes = dual
+    ? DUAL_ORDER.filter((c) => meta?.classes?.includes(c))
+    : ORDER.filter((c) => meta?.classes?.includes(c) || (c === 'no_contact' && mode === 'backrest'));
 
   const truth = live?.label;
   const truthShown = truth && (mode === 'backrest' && ['empty', 'lean_forward', 'perch_edge'].includes(truth)
@@ -36,7 +41,9 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
         <div>
           <div className="card-title">Model output</div>
           <div className="card-subtitle">
-            {meta ? `${meta.name} trained on the ${meta.mat} mat · ${meta.inputs}` : 'Loading model…'}
+            {meta
+              ? `${meta.name} trained on ${dual ? 'the seat + backrest mats' : `the ${meta.mat} mat`} · ${meta.inputs}`
+              : 'Loading model…'}
           </div>
         </div>
         {meta && <span className="file-chip" title="Model bundle">{meta.file}</span>}
@@ -79,7 +86,13 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
             </div>
           )}
 
-          {m?.gated && (
+          {m?.gated && dual && (
+            <div className="gate-note">
+              <strong>Nobody on the seat.</strong> Seat load {m.totalLoad} &lt; {m.gate} counts, so the
+              frame counts as an empty seat.
+            </div>
+          )}
+          {m?.gated && !dual && (
             <div className="gate-note">
               <strong>Below the contact gate.</strong> Total load {m.totalLoad} &lt; {m.gate} counts, so the
               model sees an empty mat.{' '}
@@ -87,11 +100,20 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
                 <em>perched on the edge</em> all look identical, so they’re reported together as “No back contact”.</>}
             </div>
           )}
+          {dual && !m?.gated && live?.back && !live.back.touching && (
+            <div className="gate-note">
+              <strong>No back contact.</strong> Backrest load {Math.round(live.back.total)} &lt; {meta?.backGate ?? m?.gate}{' '}
+              counts, so this posture was judged from the seat alone — it never reports reclining, slouching,
+              or “back supported” unless the backrest is actually loaded.
+            </div>
+          )}
 
           <div className="mini-title">
             Class scores
             <span className="mini-sub">
-              {isSvm
+              {isRule
+                ? 'Hard rule decision — 1.0 for the matched rule, 0 for every other class'
+                : isSvm
                 ? 'Softmax of the SVM’s one-vs-one votes (it has no calibrated probabilities)'
                 : 'Softmax probability'}
               {' · bar = smoothed, tick = this frame'}
@@ -123,15 +145,26 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
         </section>
 
         <section className="ml-details">
-          <div className="mini-title">Test-set performance</div>
-          <div className="metric-grid">
-            {METRICS.filter(([k]) => meta?.testMetrics?.[k] != null).map(([k, label]) => (
-              <div key={k} className="metric">
-                <div className="metric-value">{pct(meta.testMetrics[k], 1)}</div>
-                <div className="metric-label">{label}</div>
+          {isRule ? (
+            <div className="calib-hint">
+              No test-set score to show — there’s no trained model here, just the if/elif thresholds in
+              <code> backend/app/dual_rules.py</code>. On the full training CSV they match the recorded
+              label {pct(0.8865, 1)} of the time (the forest scores higher, around {pct(0.99, 0)}), but every
+              decision is a feature you can point at, and it never claims back contact that isn’t there.
+            </div>
+          ) : (
+            <>
+              <div className="mini-title">Test-set performance</div>
+              <div className="metric-grid">
+                {METRICS.filter(([k]) => meta?.testMetrics?.[k] != null).map(([k, label]) => (
+                  <div key={k} className="metric">
+                    <div className="metric-value">{pct(meta.testMetrics[k], 1)}</div>
+                    <div className="metric-label">{label}</div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
 
           <div className="mini-title">Live inference</div>
           <dl className="facts">
@@ -142,7 +175,15 @@ export default function ModelPanel({ data, meta, mode, status, onCalibrate }) {
             <dt>Noise floor</dt><dd>{meta ? `< ${meta.noiseThreshold} counts ignored` : '—'}</dd>
           </dl>
 
-          <Calibration status={status} onCalibrate={onCalibrate} mode={mode} />
+          {dual ? (
+            <div className="calib-hint">
+              Reads raw counts: no gain or body weight needed. Only the backrest is zeroed, to remove
+              the few counts it shows with nobody on the chair — press Zero mat with the chair empty.
+              {meta?.trainedOn ? ` Trained on ${meta.trainedOn}.` : ''}
+            </div>
+          ) : (
+            <Calibration status={status} onCalibrate={onCalibrate} mode={mode} />
+          )}
 
           {meta?.params && (
             <details className="params">

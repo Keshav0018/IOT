@@ -32,6 +32,7 @@ export function usePostureSocket() {
   const frameRef    = useRef(null);
   const trailRef    = useRef([]);
   const gridRef     = useRef(null);
+  const backRef     = useRef(null);
   const scalarRef   = useRef({});
   const wsRef       = useRef(null);
   const modeRef     = useRef(null);
@@ -41,6 +42,7 @@ export function usePostureSocket() {
 
   const resetTracking = useCallback(() => {
     gridRef.current = null;
+    backRef.current = null;
     scalarRef.current = {};
     trailRef.current = [];
     setHistory([]);
@@ -60,6 +62,19 @@ export function usePostureSocket() {
       for (let i = 0; i < CELLS; i++) g[i] += GRID_ALPHA * (incoming.grid[i] - g[i]);
     }
 
+    // Dual mode: the 4×4 backrest, smoothed the same way.
+    let back = null;
+    if (incoming.back) {
+      const n = incoming.back.grid.length;
+      if (!backRef.current || backRef.current.length !== n) {
+        backRef.current = Float32Array.from(incoming.back.grid);
+      } else {
+        const b = backRef.current;
+        for (let i = 0; i < n; i++) b[i] += GRID_ALPHA * (incoming.back.grid[i] - b[i]);
+      }
+      back = { ...incoming.back, grid: backRef.current };
+    }
+
     const s = scalarRef.current;
     s.copX      = ema(s.copX,      incoming.cop.x,     SCALAR_ALPHA);
     s.copY      = ema(s.copY,      incoming.cop.y,     SCALAR_ALPHA);
@@ -77,6 +92,7 @@ export function usePostureSocket() {
     const frame = {
       ...incoming,
       grid: gridRef.current,
+      back,
       cop: { x: s.copX, y: s.copY },
       balanceLR: s.balanceLR,
       balanceFB: s.balanceFB,
@@ -161,6 +177,7 @@ export function usePostureSocket() {
 
   const actions = {
     setMode:        useCallback((mode) => send('setMode', { mode }), [send]),
+    setDualEngine:  useCallback((engine) => send('setDualEngine', { engine }), [send]),
     setSource:      useCallback((source) => send('setSource', { source }), [send]),
     tare:           useCallback(() => send('tare'), [send]),
     flip:           useCallback((axes) => send('setOrientation', axes), [send]),

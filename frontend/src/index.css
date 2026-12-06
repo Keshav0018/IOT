@@ -358,6 +358,25 @@ body {
   cursor: crosshair;
 }
 
+/* Dual mode: the 4×4 backrest map under the seat map. */
+.back-map {
+  border-top: 1px solid var(--border-light);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.back-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.back-map-head .mini-title { margin: 0; }
+.map-frame.small { flex: 0 0 auto; width: 100%; max-width: 230px; padding: 18px 34px 20px 24px; }
+.map-frame.small .map-canvas-wrap { min-height: 140px; }
+
 .map-tooltip {
   position: absolute;
   pointer-events: none;

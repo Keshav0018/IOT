@@ -10,7 +10,7 @@ import { MODE_COPY, TIERS, postureOf, tierOf } from '../postures';
    Validated pair: CVD ΔE 16.9, normal-vision ΔE 24.1, both ≥3:1 on white. */
 const seriesFor = (mode) => [
   { key: 'balanceLR', name: 'Left ↔ right', color: '#1E86C9' },
-  { key: 'balanceFB', name: MODE_COPY[mode].vert.name, color: '#C4775B' },
+  { key: 'balanceFB', name: (MODE_COPY[mode] ?? MODE_COPY.seat).vert.name, color: '#C4775B' },
 ];
 
 function CustomTooltip({ active, payload, label }) {
@@ -126,8 +126,8 @@ function PostureBand({ history }) {
       </div>
       <div className="band-key">
         {[
-          ['good', 'Upright'],
-          ['warning', 'Leaning · legs crossed'],
+          ['good', 'Upright · relaxed'],
+          ['warning', 'Leaning · reclining · legs crossed'],
           ['serious', 'Forward · perched'],
           ['critical', 'Slouching'],
           ['idle', 'Away · no contact'],

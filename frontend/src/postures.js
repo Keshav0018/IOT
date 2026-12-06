@@ -22,21 +22,25 @@ export const POSTURES = {
     name: 'Leaning left', icon: '←', tier: 'warning',
     seat: 'More load on the left sit bone than the right.',
     backrest: 'The left side of your back is carrying the load.',
+    dual: 'Your weight has shifted onto the left sit bone. The back isn’t touching the backrest.',
   },
   lean_right: {
     name: 'Leaning right', icon: '→', tier: 'warning',
     seat: 'More load on the right sit bone than the left.',
     backrest: 'The right side of your back is carrying the load.',
+    dual: 'Your weight has shifted onto the right sit bone. The back isn’t touching the backrest.',
   },
   cross_leg_left: {
     name: 'Legs crossed · left', icon: '⤩', tier: 'warning',
     seat: 'Left leg crossed — the pelvis tilts and the thighs load unevenly.',
     backrest: 'A crossed left leg twists the pelvis, which shows up as a twist across your back.',
+    dual: 'Left leg crossed over, sitting up off the backrest — the thighs load unevenly and the pelvis tilts.',
   },
   cross_leg_right: {
     name: 'Legs crossed · right', icon: '⤪', tier: 'warning',
     seat: 'Right leg crossed — the pelvis tilts and the thighs load unevenly.',
     backrest: 'A crossed right leg twists the pelvis, which shows up as a twist across your back.',
+    dual: 'Right leg crossed over, sitting up off the backrest — the thighs load unevenly and the pelvis tilts.',
   },
   lean_forward: {
     name: 'Leaning forward', icon: '↑', tier: 'serious',
@@ -65,8 +69,65 @@ export const POSTURES = {
   },
 };
 
+/* The dual model's classes (seat + backrest together). lean_left, lean_right
+   and the two cross_leg classes above are shared with the single-mat models. */
+Object.assign(POSTURES, {
+  upright_ergonomic: {
+    name: 'Upright', icon: '✓', tier: 'good',
+    dual: 'Sitting tall and back in the seat, weight even on both sit bones, lower back against the backrest.',
+  },
+  normal_relaxed: {
+    name: 'Relaxed', icon: '✓', tier: 'good',
+    dual: 'A natural, relaxed sit with the back resting lightly on the backrest. Fine for most of the day.',
+  },
+  lean_back_recline: {
+    name: 'Reclining', icon: '↖', tier: 'warning',
+    dual: 'Leaning back into the backrest, with more of the load on it. Fine for a break, not for long stretches.',
+  },
+  cross_leg_left_recline: {
+    name: 'Legs crossed · left, reclined', icon: '⤩', tier: 'warning',
+    dual: 'Left leg crossed while leaning back — the pelvis tilts and the back twists against the backrest.',
+  },
+  cross_leg_right_recline: {
+    name: 'Legs crossed · right, reclined', icon: '⤪', tier: 'warning',
+    dual: 'Right leg crossed while leaning back — the pelvis tilts and the back twists against the backrest.',
+  },
+  lean_forward_no_back: {
+    name: 'Leaning forward', icon: '↑', tier: 'serious',
+    dual: 'Weight moved forward onto the thighs and the back has left the backrest.',
+  },
+  perch_front_edge: {
+    name: 'Perched on the edge', icon: '⤒', tier: 'serious',
+    dual: 'Only the front of the seat is loaded and nothing touches the backrest — no thigh or back support.',
+  },
+  slouch_lumbar_left: {
+    name: 'Slouching · left', icon: '↙', tier: 'critical',
+    dual: 'Hips slid forward and the lower back rounded off the backrest, sagging to the left.',
+  },
+  slouch_lumbar_right: {
+    name: 'Slouching · right', icon: '↘', tier: 'critical',
+    dual: 'Hips slid forward and the lower back rounded off the backrest, sagging to the right.',
+  },
+  empty_seat: {
+    name: 'Empty', icon: '○', tier: 'idle',
+    dual: 'Nobody on the seat.',
+  },
+});
+
+/* Display order for the dual model's classes, best first. Leg-cross detection
+   (cross_leg_left/right and their reclined versions) is disabled on the
+   backend — see DISABLED_CLASSES in backend/app/ml.py — so those four are
+   left out here too; the model never reports them, and listing them would
+   just show a permanent 0%. */
+export const DUAL_ORDER = [
+  'upright_ergonomic', 'normal_relaxed', 'lean_back_recline',
+  'lean_left', 'lean_right',
+  'lean_forward_no_back', 'perch_front_edge',
+  'slouch_lumbar_left', 'slouch_lumbar_right', 'empty_seat',
+];
+
 export const postureOf = (key) =>
-  POSTURES[key] ?? { name: key ?? 'Waiting…', icon: '○', tier: 'idle', seat: '', backrest: '' };
+  POSTURES[key] ?? { name: key ?? 'Waiting…', icon: '○', tier: 'idle', seat: '', backrest: '', dual: '' };
 
 export const tierOf = (key) => TIERS[postureOf(key).tier];
 
@@ -89,6 +150,15 @@ export const MODE_COPY = {
     vert: { name: 'Upper ↔ lower', neg: 'Lower', pos: 'Upper' },
     occupied: 'Back supported',
     emptyText: 'Nothing against the backrest',
+  },
+  dual: {
+    label: 'Seat + back',
+    mapTitle: 'Seat & backrest pressure',
+    mapSubtitle: '10 × 10 seat mat (viewed from above) and 4 × 4 backrest mat, read together',
+    axes: { top: 'Front of seat', bottom: 'Back of seat', left: 'Left', right: 'Right' },
+    vert: { name: 'Front ↔ back', neg: 'Back', pos: 'Front' },
+    occupied: 'Seated',
+    emptyText: 'No one on the seat',
   },
 };
 
@@ -116,6 +186,33 @@ export const FEATURES = {
   entropy:        { name: 'Load entropy', hint: '0 = one cell, 1 = perfectly even spread' },
   load_per_kg:    { name: 'Load per kg', unit: '/kg', hint: 'Total load ÷ the body weight you entered' },
 };
+
+/* The dual model's 26 engineered features: the same 10 for each mat (s_ = seat,
+   b_ = backrest), a few seat-only and backrest-only ones, and 2 comparing them. */
+const MAT_FEATURES = {
+  log_load:   { name: 'Load (log)', hint: 'log(1 + total counts) after the noise threshold' },
+  area:       { name: 'Contact area', fmt: 'int', hint: 'Cells carrying load' },
+  peak:       { name: 'Peak cell', unit: 'counts', hint: 'Highest single reading' },
+  cop_x:      { name: 'Centre of pressure · x', fmt: '%', hint: '0% = left edge, 100% = right edge' },
+  cop_y:      { name: 'Centre of pressure · y', fmt: '%', hint: '0% = first row (seat front / backrest top), 100% = last row' },
+  spread_x:   { name: 'Spread · x', hint: 'Side-to-side spread of the load, in mat widths' },
+  spread_y:   { name: 'Spread · y', hint: 'Front-to-back / top-to-bottom spread, in mat heights' },
+  lr_balance: { name: 'Left ↔ right', fmt: 'signed%', hint: 'Right half − left half, as a share of the load. + means right' },
+  fb_balance: { name: 'First ↔ second half', fmt: 'signed%', hint: 'First rows − last rows. Seat: + means front · backrest: + means top' },
+  entropy:    { name: 'Load entropy', hint: '0 = one cell, 1 = perfectly even spread' },
+};
+for (const [k, f] of Object.entries(MAT_FEATURES)) {
+  FEATURES[`s_${k}`] = { ...f, name: `Seat · ${f.name}` };
+  FEATURES[`b_${k}`] = { ...f, name: `Back · ${f.name}` };
+}
+Object.assign(FEATURES, {
+  s_front_lr:      { name: 'Seat · front half L↔R', fmt: 'signed%', hint: 'Side-to-side balance of the front half alone' },
+  s_back_lr:       { name: 'Seat · back half L↔R', fmt: 'signed%', hint: 'Side-to-side balance of the back half alone' },
+  s_leg_cross_cue: { name: 'Seat · leg-cross cue', fmt: 'signed%', hint: 'Front-half L↔R minus back-half L↔R' },
+  b_contact:       { name: 'Back contact', fmt: 'flag', hint: 'The backrest load cleared its contact gate' },
+  x_back_share:    { name: 'Backrest share of load', fmt: '%', hint: 'Backrest load ÷ (seat + backrest load)' },
+  x_cop_dx:        { name: 'Trunk off-axis', fmt: 'signed%', hint: 'Seat centre x − backrest centre x. Non-zero = trunk off to one side of the hips' },
+});
 
 export function formatFeature(key, v) {
   if (v == null || Number.isNaN(v)) return '—';

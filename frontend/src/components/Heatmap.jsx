@@ -12,7 +12,6 @@ const RAMP = [
 
 export const RAMP_CSS = RAMP.map(([r, g, b]) => `rgb(${r},${g},${b})`);
 
-const ROWS = 10, COLS = 10;
 const FIELD = 72;        // bicubic render resolution before the browser upscales
 const PAD_L = 24;        // gutter holding the front/back profile
 const PAD_B = 24;        // gutter holding the left/right profile
@@ -36,36 +35,84 @@ const catmullRom = (p0, p1, p2, p3, t) =>
          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t +
          (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
 
-const at = (g, r, c) =>
+const at = (g, ROWS, COLS, r, c) =>
   g[Math.max(0, Math.min(ROWS - 1, r)) * COLS + Math.max(0, Math.min(COLS - 1, c))];
 
-/** Bicubic sample of the 10×10 field at fractional grid coords. */
-function sample(g, gx, gy) {
+/** Bicubic sample of the field at fractional grid coords. */
+function sample(g, ROWS, COLS, gx, gy) {
   const cx = Math.floor(gx), cy = Math.floor(gy);
   const tx = gx - cx, ty = gy - cy;
   let col = [0, 0, 0, 0];
   for (let m = -1; m <= 2; m++) {
     col[m + 1] = catmullRom(
-      at(g, cy + m, cx - 1), at(g, cy + m, cx),
-      at(g, cy + m, cx + 1), at(g, cy + m, cx + 2), tx);
+      at(g, ROWS, COLS, cy + m, cx - 1), at(g, ROWS, COLS, cy + m, cx),
+      at(g, ROWS, COLS, cy + m, cx + 1), at(g, ROWS, COLS, cy + m, cx + 2), tx);
   }
   return catmullRom(col[0], col[1], col[2], col[3], ty);
 }
 
+/* What a canvas draws: the seat (or single-mat) grid, or the dual firmware's 4×4 backrest. */
+const layerOf = (frame, layer) => (layer === 'back' ? frame?.back : frame);
+
 export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare, onFlip }) {
+  const [mode, setMode] = useState('smooth');   // 'smooth' | 'cells' | 'values'
+  const [seatScale, setSeatScale] = useState(SCALE_FLOOR);
+  const copy = MODE_COPY[mat] ?? MODE_COPY.seat;
+  const dual = mat === 'dual';
+  const sitting = data?.sitting;
+  const back = data?.back;
+
+  return (
+    <div className="card map-card">
+      <div className="card-head">
+        <div>
+          <div className="card-title">{copy.mapTitle}</div>
+          <div className="card-subtitle">{copy.mapSubtitle}</div>
+        </div>
+        <div className="seg">
+          <button className={mode === 'smooth' ? 'on' : ''} onClick={() => setMode('smooth')}>Smooth</button>
+          <button className={mode === 'cells' ? 'on' : ''} onClick={() => setMode('cells')}>Cells</button>
+          <button className={mode === 'values' ? 'on' : ''} onClick={() => setMode('values')}>Values</button>
+        </div>
+      </div>
+
+      <MapCanvas frameRef={frameRef} trailRef={trailRef} mat={mat} layer="seat" axes={copy.axes} view={mode}
+        onScale={setSeatScale} />
+      {dual && (
+        <div className="back-map">
+          <div className="back-map-head">
+            <span className="mini-title">Backrest · 4 × 4</span>
+            <span className={`live-chip ${back?.touching ? 'on' : ''}`}>
+              {back?.touching ? `${back.contact}/16 cells · ${Math.round(back.total)} counts` : 'No back contact'}
+            </span>
+          </div>
+          <MapCanvas frameRef={frameRef} mat={mat} layer="back" view={mode} small
+            axes={{ top: 'Shoulders', bottom: 'Lower back', left: 'Left', right: 'Right' }} />
+        </div>
+      )}
+
+      <MapFooter data={data} copy={copy} sitting={sitting} peakScale={seatScale}
+        onTare={onTare} onFlip={onFlip} />
+    </div>
+  );
+}
+
+function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, onScale }) {
   const canvasRef = useRef(null);
   const fieldRef = useRef(null);
   const scaleRef = useRef(SCALE_FLOOR);
   const hoverRef = useRef(null);
   const geomRef = useRef({ x: PAD_L, y: 0, size: 0 });   // where the field landed
-  const [mode, setMode] = useState('smooth');   // 'smooth' | 'cells' | 'values'
   const [hover, setHover] = useState(null);
   const [peakScale, setPeakScale] = useState(SCALE_FLOOR);
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
+  const modeRef = useRef(view);
+  modeRef.current = view;
   const matRef = useRef(mat);
   matRef.current = mat;
-  const copy = MODE_COPY[mat];
+  const onScaleRef = useRef(onScale);
+  onScaleRef.current = onScale;
+  // Backrest counts run ~0–40, the seat's to 255: a lower floor keeps a light touch visible.
+  const floor = layer === 'back' ? 8 : SCALE_FLOOR;
 
   /* Offscreen buffer the bicubic field is written into, then upscaled. */
   useEffect(() => {
@@ -90,16 +137,18 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
       hoverRef.current = null; setHover(null); return;
     }
 
+    const src = layerOf(frameRef.current, layer);
+    const ROWS = src?.rows ?? 10, COLS = src?.cols ?? 10;
     const col = Math.min(COLS - 1, Math.floor((x / size) * COLS));
     const row = Math.min(ROWS - 1, Math.floor((y / size) * ROWS));
-    const grid = frameRef.current?.grid;
+    const grid = src?.grid;
     hoverRef.current = { row, col };
     setHover({
       row, col,
       value: grid ? Math.round(grid[row * COLS + col]) : 0,
       px: x + gx, py: y + gy,
     });
-  }, [frameRef]);
+  }, [frameRef, layer]);
 
   const handleLeave = useCallback(() => { hoverRef.current = null; setHover(null); }, []);
 
@@ -112,8 +161,9 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
     const draw = () => {
       raf = requestAnimationFrame(draw);
       const cv = canvasRef.current;
-      const frame = frameRef.current;
+      const frame = layerOf(frameRef.current, layer);
       if (!cv || !frame) return;
+      const ROWS = frame.rows ?? 10, COLS = frame.cols ?? 10;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = cv.getBoundingClientRect();
@@ -143,13 +193,14 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
          breathe on every frame. Floor keeps an empty mat from amplifying noise. */
       let peak = 0;
       for (let i = 0; i < ROWS * COLS; i++) if (g[i] > peak) peak = g[i];
-      scaleRef.current = Math.max(peak, scaleRef.current * 0.985, SCALE_FLOOR);
+      scaleRef.current = Math.max(peak, scaleRef.current * 0.985, floor);
       const scale = scaleRef.current;
 
       const now = performance.now();
       if (now - lastScalePush > 500) {
         lastScalePush = now;
         setPeakScale(Math.round(scale));
+        onScaleRef.current?.(Math.round(scale));
       }
 
       if (modeRef.current === 'smooth') {
@@ -163,7 +214,7 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
           const gy = (y / (FIELD - 1)) * (ROWS - 1);
           for (let x = 0; x < FIELD; x++) {
             const gx = (x / (FIELD - 1)) * (COLS - 1);
-            const v = Math.max(0, sample(g, gx, gy)) / scale;
+            const v = Math.max(0, sample(g, ROWS, COLS, gx, gy)) / scale;
             const [r, gg, b] = rampColor(v);
             const o = (y * FIELD + x) * 4;
             d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
@@ -236,7 +287,7 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
       }
 
       /* ── Backrest zones the SVM reads: shoulder blades (rows 1–4) and lumbar (rows 8–10) ── */
-      if (matRef.current === 'backrest') drawZones(ctx, ox, oy, fw, fh);
+      if (matRef.current === 'backrest') drawZones(ctx, ox, oy, fw, fh, ROWS);
 
       /* ── Seat outline ── */
       ctx.strokeStyle = 'rgba(61,46,36,0.14)';
@@ -245,6 +296,16 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
       ctx.roundRect(ox + 0.5, oy + 0.5, fw - 1, fh - 1, 10);
       ctx.stroke();
 
+      if (layer === 'back') {
+        if (!frame.touching) drawEmpty(ctx, ox, oy, fw, fh);
+        const hb = hoverRef.current;
+        if (hb) {
+          ctx.strokeStyle = 'rgba(61,46,36,0.75)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(ox + hb.col * bw, oy + hb.row * bh, bw, bh);
+        }
+        return;
+      }
       if (!frame.sitting) { drawEmpty(ctx, ox, oy, fw, fh); return; }
 
       /* ── Centre-of-pressure trail, oldest faintest ── */
@@ -305,30 +366,15 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
 
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [frameRef, trailRef]);
-
-  const sitting = data?.sitting;
+  }, [frameRef, trailRef, layer, floor]);
 
   return (
-    <div className="card map-card">
-      <div className="card-head">
-        <div>
-          <div className="card-title">{copy.mapTitle}</div>
-          <div className="card-subtitle">{copy.mapSubtitle}</div>
-        </div>
-        <div className="seg">
-          <button className={mode === 'smooth' ? 'on' : ''} onClick={() => setMode('smooth')}>Smooth</button>
-          <button className={mode === 'cells' ? 'on' : ''} onClick={() => setMode('cells')}>Cells</button>
-          <button className={mode === 'values' ? 'on' : ''} onClick={() => setMode('values')}>Values</button>
-        </div>
-      </div>
-
-      <div className="map-frame">
+      <div className={`map-frame ${small ? 'small' : ''}`}>
         <div className="map-canvas-wrap">
-          <span className="map-axis top">{copy.axes.top}</span>
-          <span className="map-axis bottom">{copy.axes.bottom}</span>
-          <span className="map-axis left">{copy.axes.left}</span>
-          <span className="map-axis right">{copy.axes.right}</span>
+          <span className="map-axis top">{axes.top}</span>
+          <span className="map-axis bottom">{axes.bottom}</span>
+          <span className="map-axis left">{axes.left}</span>
+          <span className="map-axis right">{axes.right}</span>
 
           <canvas
             ref={canvasRef}
@@ -354,7 +400,11 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
           )}
         </div>
       </div>
+  );
+}
 
+function MapFooter({ data, copy, sitting, peakScale, onTare, onFlip }) {
+  return (
       <div className="map-footer">
         <div className="scale">
           <span className="scale-label">0</span>
@@ -390,15 +440,16 @@ export default function Heatmap({ frameRef, trailRef, data, mat = 'seat', onTare
           </button>
         </div>
 
-        <button className="ghost-btn" onClick={onTare} title="Re-zero the mat while nobody is sitting on it">
-          Zero mat
-        </button>
+        {onTare && (
+          <button className="ghost-btn" onClick={onTare} title="Re-zero the mat while nobody is sitting on it">
+            Zero mat
+          </button>
+        )}
       </div>
-    </div>
   );
 }
 
-function drawZones(ctx, ox, oy, fw, fh) {
+function drawZones(ctx, ox, oy, fw, fh, ROWS) {
   const rh = fh / ROWS;
   const zones = [
     { from: 0, to: 4, label: 'Shoulder blades' },

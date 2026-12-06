@@ -38,12 +38,18 @@ class Settings:
     source: str = os.environ.get("SOURCE", "mqtt").lower()
 
     # ── Which surface the mat is on: seat | backrest ──
-    mode: str = os.environ.get("MAT_MODE", "seat").lower()
+    # dual = seat + backrest mats read together (the new hardware)
+    mode: str = os.environ.get("MAT_MODE", "dual").lower()
+
+    # ── In dual mode, which engine turns features into a posture: the
+    # trained random forest, or the hand-written rule-based classifier ──
+    dual_engine: str = os.environ.get("DUAL_ENGINE", "ml").lower()
 
     # ── Models ──
     model_dir: Path = field(default_factory=_model_dir)
     seat_model: str = os.environ.get("SEAT_MODEL", "seat_best_cnn.joblib")
     backrest_model: str = os.environ.get("BACKREST_MODEL", "backrest_best_svm.joblib")
+    dual_model: str = os.environ.get("DUAL_MODEL", "dual_best_rf.joblib")
 
     # ── Public MQTT ──
     mqtt_host: str = os.environ.get("MQTT_HOST", "broker.hivemq.com")
@@ -73,14 +79,33 @@ class Settings:
     # Mat orientation → canonical (row 0 = front of seat / top of backrest,
     # col 0 = the sitter's left). Fix it from the dashboard if the map is mirrored.
     # Seat: the mat's right edge is the front of the seat and its left edge the
-    # back — a 90° turn, done as transpose + flip rows.
+    # back — a 90° turn, done as transpose + flip cols. (Transpose + flip rows
+    # gets the front/back split right but mirrors the diagonal, swapping
+    # front-left with back-right and front-right with back-left.)
     seat_transpose: bool = _flag("SEAT_TRANSPOSE", True)
-    seat_flip_rows: bool = _flag("SEAT_FLIP_ROWS", True)
-    seat_flip_cols: bool = _flag("SEAT_FLIP_COLS", False)
+    seat_flip_rows: bool = _flag("SEAT_FLIP_ROWS", False)
+    seat_flip_cols: bool = _flag("SEAT_FLIP_COLS", True)
     # Backrest: used as mounted.
     transpose: bool = _flag("TRANSPOSE", False)
     flip_rows: bool = _flag("FLIP_ROWS", False)
     flip_cols: bool = _flag("FLIP_COLS", False)
+    # Dual: this board's raw frames land fully mirrored, confirmed live over
+    # Direct Wi-Fi in two steps — flipping both axes fixed front-left/back-right,
+    # then adding transpose on top fixed front-right/back-left too, without
+    # disturbing the first pair (transpose leaves the main diagonal — the
+    # front-left and back-right corners — exactly where flip+flip already put
+    # it, and only swaps the other corner pair). Re-tune here (or live on the
+    # dashboard) if a different board/mounting needs something else.
+    dual_transpose: bool = _flag("DUAL_TRANSPOSE", True)
+    dual_flip_rows: bool = _flag("DUAL_FLIP_ROWS", True)
+    dual_flip_cols: bool = _flag("DUAL_FLIP_COLS", True)
+    # Dual mode's backrest grid used to share the seat's transform above, but
+    # that's a different physical mat on different wiring — confirmed it needs
+    # its own: same transpose/flip-cols, row flip undone (shoulders/lower-back
+    # were swapped). Tune independently if left/right turns out wrong too.
+    dual_back_transpose: bool = _flag("DUAL_BACK_TRANSPOSE", True)
+    dual_back_flip_rows: bool = _flag("DUAL_BACK_FLIP_ROWS", False)
+    dual_back_flip_cols: bool = _flag("DUAL_BACK_FLIP_COLS", True)
 
     # ── Output pacing ──
     max_emit_hz: float = float(os.environ.get("MAX_EMIT_HZ", 25))
@@ -93,8 +118,13 @@ class Settings:
     def backrest_path(self) -> Path:
         return self.model_dir / self.backrest_model
 
+    @property
+    def dual_path(self) -> Path:
+        return self.model_dir / self.dual_model
+
 
 settings = Settings()
 
-MODES = ("seat", "backrest")
+MODES = ("seat", "backrest", "dual")
 SOURCES = ("mqtt", "direct", "sim", "replay")
+DUAL_ENGINES = ("ml", "rule")

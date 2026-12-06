@@ -24,12 +24,15 @@ import paho.mqtt.client as mqtt
 
 from ..pipeline import RawFrame
 from .base import Emit, Source
-from .framing import FRAME_BYTES, SYNC
+from .framing import BACK_BYTES, FRAME_BYTES, SYNC
 
 log = logging.getLogger("posture.mqtt")
 
 
 def parse_frame(payload: bytes) -> RawFrame | None:
+    if len(payload) == FRAME_BYTES + BACK_BYTES + 2 and payload[:2] == SYNC:
+        v = np.frombuffer(payload[2:], dtype=np.uint8).astype(np.float64)
+        return RawFrame(v[:FRAME_BYTES], back=v[FRAME_BYTES:])
     if len(payload) == FRAME_BYTES + 2 and payload[:2] == SYNC:
         return RawFrame(np.frombuffer(payload[2:], dtype=np.uint8).astype(np.float64))
     if len(payload) == FRAME_BYTES and payload[:1] not in (b"{", b"["):

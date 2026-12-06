@@ -25,7 +25,7 @@ from app.sources.sim_source import SEAT_SHAPES, seat_shape
 
 @pytest.fixture(scope="module")
 def models():
-    return load_models(settings.seat_path, settings.backrest_path)
+    return load_models(settings.seat_path, settings.backrest_path, settings.dual_path)
 
 
 def _training_samples(svm):
@@ -72,6 +72,7 @@ def test_pipeline_merges_backrest_no_contact(models):
 
 def test_pipeline_rescales_12_bit(models):
     p = Pipeline(settings, models)
+    p.set_mode("seat")
     g = seat_shape(SEAT_SHAPES["upright"]).reshape(-1)
     a = p.process(RawFrame(g, tared=True))
     b = p.process(RawFrame(g * 16, full_scale=4095, tared=True))
@@ -130,6 +131,7 @@ def test_direct_source_reads_frames_from_esp32():
 def test_seat_mat_right_edge_is_front(models):
     """On the seat, the mat's right edge is the front and its left edge the back."""
     p = Pipeline(settings, models)
+    p.set_mode("seat")
     raw = np.zeros((10, 10))
     raw[:, 9] = 40                                       # load along the mat's right edge
     out = p.process(RawFrame(raw.reshape(-1), tared=True))
@@ -139,3 +141,71 @@ def test_seat_mat_right_edge_is_front(models):
     raw[:, 0] = 40                                       # load along the mat's left edge
     g = np.array(p.process(RawFrame(raw.reshape(-1), tared=True))["grid"]).reshape(10, 10)
     assert g[9].sum() > 0 and g[:9].sum() == 0           # → back row of the seat
+
+
+# ─────────────────────────── dual mat (seat + backrest) ───────────────────────────
+
+def _dual_frames(n=40, seed=1):
+    rng = np.random.default_rng(seed)
+    seats = rng.integers(0, 230, (n, 100)).astype(np.float32) * (rng.random((n, 100)) < 0.5)
+    backs = rng.integers(0, 45, (n, 16)).astype(np.float32) * (rng.random((n, 16)) < 0.6)
+    return seats, backs
+
+
+def test_dual_parser_reads_seat_and_backrest_frames():
+    pay = bytes(range(116))
+    p = FrameParser()
+    got = p.feed(b"\x00junk" + (b"\xAA\x55" + pay) * 3)
+    assert got and all(g == pay for g in got)
+    f = parse_frame(b"\xAA\x55" + pay)
+    assert f.values.size == 100 and f.back.size == 16
+
+
+def test_dual_rf_matches_sklearn_and_notebook_features(models):
+    from app import dual_prep as D
+    m = models["dual"]
+    seats, backs = _dual_frames()
+    for s, b in zip(seats, backs):
+        tab = D.prepare(s[None], b[None], m.prep)[0]
+        want = m.estimators[0].predict_proba(tab)[0]
+        assert np.allclose(m._forest_proba(m.estimators[0], tab), want, atol=1e-12)
+        pred = m.predict(s, back=b)
+        fe = D.engineer(*D.clean_normalise(D.threshold(s[None], 10, m.prep["seat_thr"]), m.prep["seat_min"]),
+                        *D.clean_normalise(D.threshold(b[None], 4, m.prep["back_thr"]), m.prep["back_min"]))
+        for k, v in pred.features.items():
+            assert v == pytest.approx(float(fe[k].iat[0]), rel=1e-5, abs=1e-6), k
+
+
+def test_dual_pipeline_empty_seat(models):
+    p = Pipeline(settings, models)
+    p.set_mode("dual")
+    out = p.process(RawFrame(np.zeros(100), back=np.zeros(16)))
+    assert out["posture"] == "empty_seat" and out["score"] is None
+    assert out["back"]["rows"] == 4 and len(out["back"]["grid"]) == 16
+
+
+def test_dual_zeroing_removes_backrest_resting_noise(models):
+    p = Pipeline(settings, models)
+    p.set_mode("dual")
+    rest = np.zeros(16)
+    rest[[5, 6, 9, 10]] = [7, 8, 1, 1]                   # what the idle backrest reads
+    p.start_tare()
+    for _ in range(45):
+        p.process(RawFrame(np.zeros(100), back=rest + np.random.default_rng(0).integers(0, 2, 16)))
+    assert not p.taring
+    out = p.process(RawFrame(np.zeros(100), back=rest))
+    assert out["back"]["total"] == 0 and not out["back"]["touching"]
+    # a real lean still shows, minus only the resting offset
+    lean = rest.copy(); lean[[1, 2, 5, 6]] += 20
+    assert p.process(RawFrame(np.zeros(100), back=lean))["back"]["total"] >= 70   # 80 minus the flicker margin
+
+
+def test_dual_zeroing_waits_while_seat_is_occupied(models):
+    p = Pipeline(settings, models)
+    p.set_mode("dual")
+    seat = np.zeros(100); seat[40:60] = 100
+    p.start_tare()
+    for _ in range(45):
+        p.process(RawFrame(seat, back=np.full(16, 20.0)))
+    assert p.taring and p.back_baseline.sum() == 0 and p.tare_note
+

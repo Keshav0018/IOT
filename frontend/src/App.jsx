@@ -14,10 +14,15 @@ const LINK_NAME = { mqtt: 'Broker', direct: 'ESP Wi-Fi', sim: 'Simulator', repla
 export default function App() {
   const {
     connected, status, models, data, history, error, frameRef, trailRef,
-    setMode, setSource, tare, flip, setCalibration, resetSession,
+    setMode, setDualEngine, setSource, tare, flip, setCalibration, resetSession,
   } = usePostureSocket();
 
-  const mode = status?.mode ?? data?.mode ?? 'seat';
+  const mode = status?.mode ?? data?.mode ?? 'dual';
+  // Seat + back first when the backend has the dual model loaded.
+  const modes = models?.dual ? ['dual', 'seat', 'backrest'] : ['seat', 'backrest'];
+  const dualEngine = status?.dualEngine ?? 'ml';
+  // In dual mode, ML and rule-based read from separate model-meta entries.
+  const modelsKey = mode === 'dual' && dualEngine === 'rule' ? 'dual_rule' : mode;
   const source = status?.source ?? 'mqtt';
   const linkUp = connected && !!status?.link?.up;
   const deviceUp = linkUp && !!status?.device?.up;
@@ -31,20 +36,36 @@ export default function App() {
       <header className="dashboard-header">
         <div className="brand">
           <h1>Posture<span>Guard</span></h1>
-          <span className="brand-sub">10 × 10 pressure matrix · ML posture detection</span>
+          <span className="brand-sub">
+            {mode === 'dual' ? '10 × 10 seat + 4 × 4 backrest' : '10 × 10 pressure matrix'} ·{' '}
+            {mode === 'dual' && dualEngine === 'rule' ? 'Rule-based posture detection' : 'ML posture detection'}
+          </span>
         </div>
 
         <div className="header-right">
           <div className="control-group" role="group" aria-label="Mat placement">
             <span className="control-label">Mat on</span>
             <div className="seg lg">
-              {['seat', 'backrest'].map((m) => (
+              {modes.map((m) => (
                 <button key={m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)}>
                   {MODE_COPY[m].label}
                 </button>
               ))}
             </div>
           </div>
+
+          {mode === 'dual' && models?.dual_rule && (
+            <div className="control-group" role="group" aria-label="Posture detector">
+              <span className="control-label">Detector</span>
+              <div className="seg">
+                {['ml', 'rule'].map((e) => (
+                  <button key={e} className={dualEngine === e ? 'on' : ''} onClick={() => setDualEngine(e)}>
+                    {e === 'ml' ? 'ML (forest)' : 'Rule-based'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="control-group" role="group" aria-label="Data source">
             <span className="control-label">Source</span>
@@ -89,8 +110,8 @@ export default function App() {
         <Heatmap frameRef={frameRef} trailRef={trailRef} data={data} mat={mode} onTare={tare} onFlip={flip} />
         <PostureModel posture={posture} mode={mode} frameRef={frameRef} />
         <StatsColumn data={data} mode={mode} onReset={resetSession} />
-        <ModelPanel data={data} meta={models?.[mode]} mode={mode} status={status} onCalibrate={setCalibration} />
-        <FeaturePanel data={data} meta={models?.[mode]} mode={mode} />
+        <ModelPanel data={data} meta={models?.[modelsKey]} mode={mode} status={status} onCalibrate={setCalibration} />
+        <FeaturePanel data={data} meta={models?.[modelsKey]} mode={mode} />
         <LineGraph history={history} data={data} mode={mode} />
       </div>
     </div>

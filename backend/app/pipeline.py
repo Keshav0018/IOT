@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .config import MODES, Settings
+from .config import DUAL_ENGINES, MODES, Settings
 from .features import CELLS, COLS, ROWS
 from .ml import PostureModel, Prediction
 
@@ -30,10 +30,19 @@ QUALITY = {
     "lean_forward": 50,
     "perch_edge": 45,
     "slouch_back": 25,
+    # dual model (seat + backrest)
+    "upright_ergonomic": 100,
+    "normal_relaxed": 80,
+    "lean_back_recline": 65,
+    "cross_leg_left_recline": 55, "cross_leg_right_recline": 55,
+    "lean_forward_no_back": 45,
+    "perch_front_edge": 40,
+    "slouch_lumbar_left": 25, "slouch_lumbar_right": 25,
 }
 # Labels that mean "nobody to score": an empty seat, or nothing touching the
 # backrest (where the model can't tell empty / leaning forward / perching apart).
-ABSENT = {"empty", "no_contact"}
+ABSENT = {"empty", "no_contact", "empty_seat"}
+GOOD = {"upright", "upright_ergonomic"}
 
 TARE_FRAMES = 40
 TARE_SPREAD = 22.0        # 8-bit counts; a lumpier "zero" means someone was on the mat
@@ -44,6 +53,7 @@ HOLD_S = 0.5              # a new label must lead this long before it's committe
 @dataclass
 class RawFrame:
     values: np.ndarray          # 100 readings in source units, sensor order
+    back: np.ndarray | None = None   # 16 backrest readings, dual-mat firmware only
     full_scale: int = 255       # 255 for 8-bit frames, 4095 for 12-bit
     seq: int | None = None
     device_fps: float | None = None
@@ -58,6 +68,7 @@ class Pipeline:
         self.s = settings
         self.models = models
         self.mode = settings.mode if settings.mode in MODES else "seat"
+        self.dual_engine = settings.dual_engine if settings.dual_engine in DUAL_ENGINES else "ml"
         self.gain = settings.gain
         self.weight_kg = settings.body_weight_kg
         # The mat moves between seat and backrest, so each keeps its own orientation.
@@ -66,6 +77,14 @@ class Pipeline:
                      "flipCols": settings.seat_flip_cols},
             "backrest": {"transpose": settings.transpose, "flipRows": settings.flip_rows,
                          "flipCols": settings.flip_cols},
+            # Dual: two physical mats on different wiring, so each gets its own
+            # orientation — "dual" for the seat grid, "dual_back" for the
+            # backrest grid. Set DUAL_*/DUAL_BACK_* (or flip live on the
+            # dashboard) if a different board/mounting needs something else.
+            "dual": {"transpose": settings.dual_transpose, "flipRows": settings.dual_flip_rows,
+                     "flipCols": settings.dual_flip_cols},
+            "dual_back": {"transpose": settings.dual_back_transpose, "flipRows": settings.dual_back_flip_rows,
+                         "flipCols": settings.dual_back_flip_cols},
         }
 
         self.baseline = np.zeros(CELLS)
@@ -73,6 +92,17 @@ class Pipeline:
         self._tare_acc = np.zeros(CELLS)
         self._tare_n = 0
         self.tare_note: str | None = None
+        # Dual mode: both mats can read a few counts on some cells even with
+        # nobody on the chair — this varies board to board, so it isn't safe to
+        # assume either one reads a clean 0 unloaded. Each one's resting value
+        # per cell is recorded while the seat is empty and subtracted from every
+        # frame. Kept separate from `baseline` above (seat-only mode's tare):
+        # dual mode can use a different orientation, so the two aren't the same
+        # array position for position.
+        self.dual_seat_baseline = np.zeros(CELLS)
+        self.back_baseline = np.zeros(16)
+        self._back_max = np.zeros(16)
+        self._back_n = 0
 
         self.latest: dict | None = None
         self._rate = {"n": 0, "at": time.monotonic(), "fps": 0.0}
@@ -83,6 +113,8 @@ class Pipeline:
 
     @property
     def model(self) -> PostureModel:
+        if self.mode == "dual" and self.dual_engine == "rule" and "dual_rule" in self.models:
+            return self.models["dual_rule"]
         return self.models[self.mode]
 
     def set_mode(self, mode: str) -> None:
@@ -93,6 +125,16 @@ class Pipeline:
             self._reset_tracking()
             self.reset_session()
             log.info("Mode → %s (%s)", mode, self.model.bundle["model"])
+
+    def set_dual_engine(self, engine: str) -> None:
+        if engine not in DUAL_ENGINES:
+            raise ValueError(f"engine must be one of {DUAL_ENGINES}")
+        if engine != self.dual_engine:
+            self.dual_engine = engine
+            if self.mode == "dual":
+                self._reset_tracking()
+                self.reset_session()
+            log.info("Dual engine → %s (%s)", engine, self.model.bundle["model"])
 
     def set_orientation(self, transpose=None, flip_rows=None, flip_cols=None) -> dict:
         o = self.orientation[self.mode]
@@ -113,10 +155,15 @@ class Pipeline:
 
     def start_tare(self) -> None:
         self.taring = True
-        self._tare_acc[:] = 0
-        self._tare_n = 0
+        self._tare_acc[:] = 0       # scratch accumulator, shared: whichever mode
+        self._tare_n = 0            # is active finalises it into its own baseline
         self.tare_note = None
-        log.info("Taring — keep the mat unloaded")
+        if self.mode == "dual":
+            self._back_max[:] = 0
+            self._back_n = 0
+            log.info("Zeroing seat + backrest — keep the chair empty")
+        else:
+            log.info("Taring — keep the mat unloaded")
 
     def reset_session(self) -> None:
         now = time.time()
@@ -139,9 +186,9 @@ class Pipeline:
         # 12-bit → 8-bit, matching the ESP32's `adc >> 4`
         return v * (256.0 / (f.full_scale + 1)) if f.full_scale > 255 else v
 
-    def _orient(self, v: np.ndarray) -> np.ndarray:
-        o = self.orientation[self.mode]
-        g = v.reshape(ROWS, COLS)
+    def _orient(self, v: np.ndarray, size: int = ROWS, key: str | None = None) -> np.ndarray:
+        o = self.orientation[key or self.mode]
+        g = v.reshape(size, size)
         if o["transpose"]:
             g = g.T
         if o["flipRows"]:
@@ -192,6 +239,8 @@ class Pipeline:
     def process(self, f: RawFrame) -> dict | None:
         now = time.monotonic()
         self._tick_rate(now)
+        if self.mode == "dual":
+            return self._process_dual(f, now)
 
         counts = self._to_counts(f)
         raw = counts if f.oriented else self._orient(counts)
@@ -218,7 +267,64 @@ class Pipeline:
             dist = dict(pred.probs)
         if model.mat == "backrest":
             dist.setdefault("no_contact", 0.0)
+        return self._finish(f, grid, pred, shown, dist, now)
 
+    def _zero_dual(self, seat: np.ndarray, back: np.ndarray) -> None:
+        """Record the seat's resting value per cell and the backrest's, from
+        frames where nobody's on the seat yet (checked against the raw seat —
+        there's no seat baseline to subtract until this finishes). The seat's
+        average and the backrest's per-cell max over the window become the two
+        baselines; a flat-zero fallback (same safety check as the single-mat
+        tare) guards against zeroing a seat someone's actually sitting in."""
+        if seat[seat >= self.model.noise_threshold].sum() >= self.model.gate:
+            self.tare_note = "Someone is on the seat — get up for a second so the mat can be zeroed."
+            return
+        self.tare_note = None
+        self._tare_acc += seat
+        self._tare_n += 1
+        np.maximum(self._back_max, back, out=self._back_max)
+        self._back_n += 1
+        if self._tare_n >= TARE_FRAMES:
+            avg = self._tare_acc / self._tare_n
+            median = float(np.median(avg))
+            spread = float(avg.max() - median)
+            if spread > TARE_SPREAD:
+                self.dual_seat_baseline[:] = median
+                self.tare_note = ("Seat looked loaded while zeroing — used a flat zero. "
+                                  "Step off and press Zero mat for a proper one.")
+                log.warning("Dual seat tare spread %.1f — used flat median %.1f", spread, median)
+            else:
+                self.dual_seat_baseline[:] = avg
+            self.back_baseline[:] = self._back_max
+            self.taring = False
+            log.info("Dual zeroed — seat median %.1f counts, backrest resting total %.0f counts",
+                     median, self.back_baseline.sum())
+
+    def _process_dual(self, f: RawFrame, now: float) -> dict:
+        """Seat + backrest through the dual model: raw counts and no gain; both
+        mats' resting offsets are removed."""
+        seat = self._to_counts(f)
+        back = (np.zeros(16) if f.back is None else
+                np.asarray(f.back, dtype=np.float64).reshape(-1)[:16])
+        if not f.oriented:
+            seat, back = self._orient(seat), self._orient(back, 4, key="dual_back")
+        if f.tared:                      # replays of the training CSV are used as recorded
+            self.taring = False
+        else:
+            if self.taring:
+                self._zero_dual(seat, back)
+            seat = np.clip(seat - self.dual_seat_baseline, 0, None)
+            back = np.clip(back - self.back_baseline, 0, None)
+        pred = self.model.predict(seat, back=back)
+        if pred.gated:
+            dist = {c: 0.0 for c in self.model.classes}
+            dist["empty_seat"] = 1.0
+            shown = "empty_seat"
+        else:
+            shown, dist = pred.label, dict(pred.probs)
+        return self._finish(f, seat, pred, shown, dist, now, back=back)
+
+    def _finish(self, f, grid, pred, shown, dist, now, back=None) -> dict:
         smoothed = self._smooth(dist, now)
         stable = self._debounce(max(smoothed, key=smoothed.get), now)
 
@@ -228,7 +334,7 @@ class Pipeline:
                  round(sum(v * QUALITY.get(k, 50) for k, v in present.items()) / mass))
 
         self._tick_session(now, stable)
-        out = self._payload(f, grid, pred, shown, smoothed, stable, score)
+        out = self._payload(f, grid, pred, shown, smoothed, stable, score, back)
         self.latest = out
         return out
 
@@ -247,11 +353,11 @@ class Pipeline:
         s["_last"] = now
         if stable not in ABSENT:
             s["occupiedS"] += dt
-            if stable == "upright":
+            if stable in GOOD:
                 s["goodS"] += dt
         s["counts"][stable] = s["counts"].get(stable, 0.0) + dt
 
-    def _payload(self, f: RawFrame, grid, pred: Prediction, shown, smoothed, stable, score) -> dict:
+    def _payload(self, f: RawFrame, grid, pred: Prediction, shown, smoothed, stable, score, back=None) -> dict:
         model = self.model
         g = grid.reshape(ROWS, COLS)
         shown_grid = np.where(g >= model.noise_threshold, g, 0.0)
@@ -260,7 +366,12 @@ class Pipeline:
         occupied = not pred.gated
 
         feats = pred.features
-        if occupied:
+        if occupied and model.mat == "dual":
+            # Dual features run 0–1 (0 = left / front row); the map wants −1…+1, +y toward the front.
+            cop = {"x": round(2 * feats["s_cop_x"] - 1, 3), "y": round(1 - 2 * feats["s_cop_y"], 3)}
+            balance_lr = feats["s_lr_balance"] * 100
+            balance_fb = feats["s_fb_balance"] * 100
+        elif occupied:
             # Model features are in cell units (0–9); the map wants −1…+1 with
             # +y toward the front of the seat / top of the backrest.
             cop = {"x": round(feats["cop_x"] / 4.5 - 1, 3), "y": round(1 - feats["cop_y"] / 4.5, 3)}
@@ -268,6 +379,22 @@ class Pipeline:
             balance_fb = feats["fb_imbalance" if model.mat == "seat" else "top_bottom"] * 100
         else:
             cop, balance_lr, balance_fb = {"x": 0.0, "y": 0.0}, 0.0, 0.0
+
+        back_out = None
+        if back is not None:
+            bg = np.asarray(back, dtype=np.float64).reshape(4, 4)
+            bg = np.where(bg >= getattr(model, "back_noise_threshold", 1.0), bg, 0.0)
+            bpk = int(bg.argmax())
+            back_out = {
+                "rows": 4, "cols": 4,
+                "grid": [round(float(v), 1) for v in bg.reshape(-1)],
+                "rowProfile": [round(float(v), 1) for v in bg.sum(1)],
+                "colProfile": [round(float(v), 1) for v in bg.sum(0)],
+                "total": round(float(bg.sum()), 1),
+                "contact": int((bg > 0).sum()),
+                "touching": bool(bg.sum() >= getattr(model, "back_gate", 10.0)),
+                "peak": {"value": round(float(bg.flat[bpk]), 1), "row": bpk // 4, "col": bpk % 4},
+            }
 
         s = self.session
         return {
@@ -285,6 +412,7 @@ class Pipeline:
             "grid": [round(float(v), 1) for v in shown_grid.reshape(-1)],
             "rowProfile": [round(float(v), 1) for v in shown_grid.sum(1)],
             "colProfile": [round(float(v), 1) for v in shown_grid.sum(0)],
+            "back": back_out,
 
             "sitting": occupied,
             "total": round(total, 1),

@@ -2,7 +2,7 @@
 PostureGuard backend — FastAPI.
 
   ESP32 ──MQTT (public broker)──┐
-  ESP32 ──direct Wi-Fi──────────┼─▶ pipeline ─▶ seat CNN / backrest SVM ─▶ WebSocket /ws ─▶ dashboard
+  ESP32 ──direct Wi-Fi──────────┼─▶ pipeline ─▶ dual RF / seat CNN / backrest SVM ─▶ WebSocket /ws ─▶ dashboard
   simulator / CSV replay ───────┘                                       └─▶ MQTT <base>/posture
 
 Run (from backend/):
@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import MODES, REPO_DIR, SOURCES, settings
+from .config import DUAL_ENGINES, MODES, REPO_DIR, SOURCES, settings
 from .ml import load_models
 from .pipeline import Pipeline, RawFrame
 from .sources import DirectSource, MqttSource, ReplaySource, SimSource, Source
@@ -41,7 +41,7 @@ class Hub:
     All pipeline state is touched only on the event loop thread."""
 
     def __init__(self):
-        self.models = load_models(settings.seat_path, settings.backrest_path)
+        self.models = load_models(settings.seat_path, settings.backrest_path, settings.dual_path)
         self.pipeline = Pipeline(settings, self.models)
         self.clients: set[WebSocket] = set()
         self.source: Source | None = None
@@ -147,9 +147,12 @@ class Hub:
             "type": "status",
             **st,
             "mode": p.mode,
+            "dualEngine": p.dual_engine,
+            "dualEngines": [e for e in DUAL_ENGINES if e == "ml" or "dual_rule" in self.models],
             "taring": p.taring,
             "tareNote": p.tare_note,
             "orientation": p.orientation[p.mode],
+            "backOrientation": p.orientation["dual_back"] if p.mode == "dual" else None,
             "weightKg": p.weight_kg,
             "gain": p.gain,
             "inputFps": round(p._rate["fps"], 1),
@@ -159,7 +162,7 @@ class Hub:
 
     def hello(self) -> dict:
         return {"type": "hello", "status": self.status(),
-                "models": {m: self.models[m].meta() for m in MODES},
+                "models": {m: model.meta() for m, model in self.models.items()},
                 "latest": self.pipeline.latest}
 
     async def broadcast_status(self, force: bool = False) -> None:
@@ -188,6 +191,8 @@ class Hub:
         kind = cmd.get("type")
         if kind == "setMode":
             p.set_mode(cmd["mode"])
+        elif kind == "setDualEngine":
+            p.set_dual_engine(cmd["engine"])
         elif kind == "setSource":
             await self.set_source(cmd["source"])
         elif kind == "tare":
@@ -225,6 +230,10 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 class ModeIn(BaseModel):
     mode: str
+
+
+class DualEngineIn(BaseModel):
+    engine: str
 
 
 class SourceIn(BaseModel):
@@ -269,7 +278,7 @@ def status():
 
 @app.get("/api/models")
 def models():
-    return {m: hub.models[m].meta() for m in MODES}
+    return {m: model.meta() for m, model in hub.models.items()}
 
 
 @app.get("/api/latest")
@@ -287,6 +296,11 @@ async def set_mode(body: ModeIn):
 @app.post("/api/source")
 async def set_source(body: SourceIn):
     return await _run({"type": "setSource", "source": body.source})
+
+
+@app.post("/api/dual-engine")
+async def set_dual_engine(body: DualEngineIn):
+    return await _run({"type": "setDualEngine", "engine": body.engine})
 
 
 @app.post("/api/tare")

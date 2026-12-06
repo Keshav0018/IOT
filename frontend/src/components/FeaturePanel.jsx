@@ -30,9 +30,13 @@ export default function FeaturePanel({ data, meta, mode }) {
     <div className="card feat-card">
       <div className="card-title">Model features</div>
       <div className="card-subtitle">
-        {stats
-          ? 'Engineered inputs the SVM receives with the 100 taxels each frame. z = standardised value it actually sees.'
-          : 'Computed each frame for insight. The CNN itself reads the pressure map directly.'}
+        {mode === 'dual'
+          ? `The 26 engineered inputs ${meta?.name ?? 'the dual model'} reads each frame${
+              meta?.scoreKind === 'rule' ? '' : ', alongside the 71 active seat cells and 16 backrest cells'
+            }.`
+          : stats
+            ? 'Engineered inputs the SVM receives with the 100 taxels each frame. z = standardised value it actually sees.'
+            : 'Computed each frame for insight. The CNN itself reads the pressure map directly.'}
       </div>
 
       <table className="feat-table">

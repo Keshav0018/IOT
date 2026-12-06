@@ -18,7 +18,7 @@ import numpy as np
 
 from ..pipeline import RawFrame
 from .base import Emit, Source
-from .framing import FrameParser
+from .framing import FRAME_BYTES, FrameParser
 
 log = logging.getLogger("posture.direct")
 
@@ -69,7 +69,9 @@ class DirectSource(Source):
                         heard = time.monotonic()
                         for payload in parser.feed(chunk):
                             seq += 1
-                            self.emit(RawFrame(np.frombuffer(payload, dtype=np.uint8).astype(np.float64), seq=seq))
+                            v = np.frombuffer(payload, dtype=np.uint8).astype(np.float64)
+                            self.emit(RawFrame(v[:FRAME_BYTES], seq=seq,
+                                               back=v[FRAME_BYTES:] if v.size > FRAME_BYTES else None))
             except OSError as e:
                 if self.connected:
                     log.warning("Direct link lost (%s) — reconnecting", e)

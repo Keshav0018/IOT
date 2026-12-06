@@ -92,7 +92,7 @@ class SimSource(Source):
             # Backrest: leaning forward / perching leave the backrest untouched.
             z = np.zeros((10, 10))
             return z, z
-        if mode == "seat":
+        if mode != "backrest":
             base = np.asarray(SEAT_SHAPES[label], dtype=float)
             jitter = np.zeros_like(base)
             jitter[[0, 1, 2]] = self.rng.normal(0, 0.12, 3)
@@ -106,7 +106,7 @@ class SimSource(Source):
         t0 = time.monotonic()
         mode = self.get_mode()
         idx = 0
-        order = SEAT_ORDER if mode == "seat" else BACK_ORDER
+        order = BACK_ORDER if mode == "backrest" else SEAT_ORDER
         prev = cur = self._scene(mode, order[0])
         seg_start = t0
         seg_len = EMPTY_S
@@ -115,7 +115,7 @@ class SimSource(Source):
             now = time.monotonic()
             if self.get_mode() != mode:          # mode switched: restart the tour
                 mode = self.get_mode()
-                order = SEAT_ORDER if mode == "seat" else BACK_ORDER
+                order = BACK_ORDER if mode == "backrest" else SEAT_ORDER
                 idx = 0
                 prev = cur = self._scene(mode, order[0])
                 seg_start, seg_len = now, EMPTY_S
@@ -137,5 +137,9 @@ class SimSource(Source):
             label = order[idx] if morph > 0.5 else order[(idx - 1) % len(order)]
 
             seq += 1
-            self.emit(RawFrame(values, seq=seq, device_fps=FPS, label=label, oriented=True))
+            # Dual mode: the seat shapes were tuned for the old seat CNN and there is no
+            # backrest, so the frames only exercise the dashboard. No ground-truth label.
+            dual = mode == "dual"
+            self.emit(RawFrame(values, seq=seq, device_fps=FPS, label=None if dual else label,
+                               oriented=True, back=np.zeros(16) if dual else None))
             self._stop.wait(1 / FPS)

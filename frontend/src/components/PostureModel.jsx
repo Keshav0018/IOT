@@ -28,6 +28,17 @@ const POSES = {
   cross_leg_right: { bend: -0.04, cross: -1, view: 0.5 },
   no_contact:      { hinge: 0.42, flex: 0.12, head: -0.34, slide: 0.04, view: 1.25 },   // off the backrest
   empty:           { standing: true, view: 0.5, lookY: 0.86 },
+  // dual model (seat + backrest)
+  upright_ergonomic:       { hinge: -0.06, view: 0.62 },
+  normal_relaxed:          { hinge: -0.14, flex: 0.1, slide: 0.03, view: 0.9 },
+  lean_back_recline:       { hinge: -0.34, flex: 0.06, head: 0.18, slide: 0.06, knee: -0.15, view: 1.32 },
+  cross_leg_left_recline:  { hinge: -0.3, bend: 0.04, head: 0.14, cross: 1, view: 0.75 },
+  cross_leg_right_recline: { hinge: -0.3, bend: -0.04, head: 0.14, cross: -1, view: 0.75 },
+  lean_forward_no_back:    { hinge: 0.5, flex: 0.18, head: -0.42, view: 1.32 },
+  perch_front_edge:        { hinge: 0.1, head: -0.08, slide: 0.2, thigh: 0.3, knee: 0.3, view: 1.2 },
+  slouch_lumbar_left:      { hinge: -0.36, flex: 0.55, head: 0.05, slide: 0.13, thigh: -0.12, knee: -0.35, bend: 0.22, view: 1.0 },
+  slouch_lumbar_right:     { hinge: -0.36, flex: 0.55, head: 0.05, slide: 0.13, thigh: -0.12, knee: -0.35, bend: -0.22, view: 1.0 },
+  empty_seat:              { standing: true, view: 0.5, lookY: 0.86 },
 };
 const KEYS = ['hinge', 'flex', 'bend', 'head', 'slide', 'thigh', 'knee', 'cross'];
 const poseOf = (posture) => POSES[posture] ?? POSES.empty;
@@ -51,83 +62,193 @@ function usePose(posture) {
 }
 
 /* ─────────────────────────── Avatar from GLB ────────────────────────────
-   Used when frontend/public/DrexCharacter.glb exists. */
+   frontend/public/boy_sitting.glb: a Mixamo-rigged avatar with a seated idle
+   clip. The clip isn't played: its torso drifts ~15° forward and back, which
+   would show a lean the model never predicted. One upright frame of it is the
+   seated base, the file's standing bind pose is used for an empty seat, and
+   each class's pose is layered on top. */
+
+const MODEL_URL = '/boy_sitting.glb';
+const SIT_FRAME = 3.6;          // s into the clip: torso upright, hands on thighs
+const SEAT = { y: 0.0, z: -0.07 };   // seated hips sit just above the cushion, back near the backrest
+/* Where each hand rests, measured from the upright seated pose, in the
+   thigh's own frame: f = fraction of the way from hip to knee, h = height
+   above the hip–knee line, w = sideways (towards the sitter's right), and
+   the palm's direction. Kept every frame, so the hands stay on the thighs
+   however the legs and torso move. */
+const HAND_REST = {
+  left:  { f: 0.736, h: 0.125, w: -0.009, dir: [0.946, 0.202, 0.253] },
+  right: { f: 0.861, h: 0.111, w: 0.018, dir: [0.905, 0.103, -0.412] },
+};
+
+// Character-space axes: the avatar faces +z and its left is +x.
+const AX = new THREE.Vector3(1, 0, 0);
+const AY = new THREE.Vector3(0, 1, 0);
+const AZ = new THREE.Vector3(0, 0, 1);
+const _q = new THREE.Quaternion();
+const _pq = new THREE.Quaternion();
+const _axis = new THREE.Vector3();
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _n = new THREE.Vector3();
+const _td = new THREE.Vector3(), _tu = new THREE.Vector3(), _tw = new THREE.Vector3();
+const _target = new THREE.Vector3(), _dir = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
+
+/** Turns a bone by `angle` about a character-space axis, whatever its own
+ *  local axes are. Call parents before children. */
+function turn(bone, axis, angle) {
+  if (!bone || !angle) return;
+  bone.parent.getWorldQuaternion(_pq);
+  _axis.copy(axis).applyQuaternion(_pq.invert());
+  bone.quaternion.premultiply(_q.setFromAxisAngle(_axis, angle));
+}
+
+/** Two-bone IK: bends the elbow until the wrist is as far from the shoulder
+ *  as `target`, then swings the upper arm so the wrist lands on it. */
+function reach(arm, fore, hand, target) {
+  arm.getWorldPosition(_a); fore.getWorldPosition(_b); hand.getWorldPosition(_c);
+  const ab = _a.distanceTo(_b), bc = _b.distanceTo(_c);
+  const at = THREE.MathUtils.clamp(_a.distanceTo(target), Math.abs(ab - bc) + 1e-3, ab + bc - 1e-3);
+  _v1.subVectors(_c, _b); _v2.subVectors(_a, _b);
+  const want = Math.acos(THREE.MathUtils.clamp((ab * ab + bc * bc - at * at) / (2 * ab * bc), -1, 1));
+  _n.crossVectors(_v1, _v2);
+  if (_n.lengthSq() > 1e-12) turn(fore, _n.normalize(), _v1.angleTo(_v2) - want);
+
+  hand.getWorldPosition(_c);
+  _v1.subVectors(_c, _a); _v2.subVectors(target, _a);
+  _n.crossVectors(_v1, _v2);
+  if (_n.lengthSq() > 1e-12) turn(arm, _n.normalize(), _v1.angleTo(_v2));
+}
+
+/** Turns a bone so the direction from it to `tip` becomes `dir`. */
+function aim(bone, tip, dir) {
+  bone.getWorldPosition(_a); tip.getWorldPosition(_b);
+  _v1.subVectors(_b, _a);
+  _n.crossVectors(_v1, dir);
+  if (_n.lengthSq() > 1e-12) turn(bone, _n.normalize(), _v1.angleTo(dir));
+}
+
+/** Puts a hand back at its resting spot on a thigh (see HAND_REST).
+ *  `weight` 0 leaves the arm as it is, 1 puts the hand fully on the thigh. */
+function restHand(arm, fore, hand, finger, upLeg, knee, rest, weight) {
+  if (!arm || !fore || !hand || !finger || !upLeg || !knee || weight < 0.01) return;
+  upLeg.getWorldPosition(_a); knee.getWorldPosition(_b);
+  const len = _a.distanceTo(_b);
+  _td.subVectors(_b, _a).normalize();
+  _tu.copy(UP).addScaledVector(_td, -UP.dot(_td)).normalize();
+  _tw.crossVectors(_td, _tu);
+  _target.copy(_a).addScaledVector(_td, rest.f * len).addScaledVector(_tu, rest.h).addScaledVector(_tw, rest.w);
+  hand.getWorldPosition(_c);
+  _target.lerpVectors(_c, _target, weight);
+  reach(arm, fore, hand, _target);
+
+  _dir.set(0, 0, 0).addScaledVector(_td, rest.dir[0]).addScaledVector(_tu, rest.dir[1])
+    .addScaledVector(_tw, rest.dir[2]).normalize();
+  hand.getWorldPosition(_a); finger.getWorldPosition(_b);
+  _v1.subVectors(_b, _a).normalize();
+  _dir.lerp(_v1, 1 - weight).normalize();
+  aim(hand, finger, _dir);
+}
+
+/** Bones by plain Mixamo name ("Hips_01" → "Hips"), plus the standing and
+ *  seated poses. Built once per loaded scene, so a re-mount can't snapshot a
+ *  pose that has already been changed. */
+function rigOf(scene, animations) {
+  if (scene.userData.rig) return scene.userData.rig;
+  const B = {};
+  scene.traverse((o) => {
+    if (o.isBone) B[o.name.replace(/_\d+$/, '')] = o;
+    if (o.isMesh) o.frustumCulled = false;
+  });
+  const bones = Object.values(B);
+
+  // The skeleton's own lengths are in metres, but the file wraps it in
+  // export transforms (Sketchfab ×1.94, FBX ×0.01, armature ×100). Undo
+  // their product so the avatar is life-size: ~1.85 m standing.
+  scene.updateMatrixWorld(true);
+  const rootScale = B.Hips.parent.getWorldScale(new THREE.Vector3()).x
+    / scene.getWorldScale(new THREE.Vector3()).x;
+  const unit = 1 / rootScale;
+
+  const snap = () => new Map(bones.map((b) => [b, { q: b.quaternion.clone(), p: b.position.clone() }]));
+
+  const stand = snap();
+  let sit = stand;
+  const clip = animations?.[0];
+  if (clip) {
+    const mixer = new THREE.AnimationMixer(scene);
+    mixer.clipAction(clip).play();
+    mixer.setTime(Math.min(SIT_FRAME, clip.duration));
+    sit = snap();
+    mixer.stopAllAction();
+    mixer.uncacheRoot(scene);
+  }
+  scene.userData.rig = { B, bones, stand, sit, unit };
+  return scene.userData.rig;
+}
 
 function Character({ posture }) {
-  const { scene } = useGLTF('/DrexCharacter.glb');
+  const { scene, animations } = useGLTF(MODEL_URL);
+  const rig = useMemo(() => rigOf(scene, animations), [scene, animations]);
   const rootRef = useRef();
-  const bonesRef = useRef({});
-  const ready = useRef(false);
-  const origHipY = useRef(null);
-  const origHipZ = useRef(0);
   const step = usePose(posture);
 
-  useEffect(() => {
-    if (!scene) return;
-    const boneMap = {};
-    scene.traverse((child) => {
-      if (child.isBone) boneMap[child.name] = child;
-      if (child.isMesh || child.isSkinnedMesh) child.frustumCulled = false;
-    });
-    const get = (name) => boneMap[name] || null;
-    const B = {
-      hips: get('Hips'),
-      spine: get('Spine'), spine1: get('Spine1'), spine2: get('Spine2'),
-      neck: get('Neck'), head: get('Head'),
-      lThigh: get('LeftUpLeg'), rThigh: get('RightUpLeg'),
-      lShin: get('LeftLeg'), rShin: get('RightLeg'),
-      lFoot: get('LeftFoot'), rFoot: get('RightFoot'),
-      lArm: get('LeftArm'), rArm: get('RightArm'),
-      lForeArm: get('LeftForeArm'), rForeArm: get('RightForeArm'),
-    };
-    bonesRef.current = B;
-    if (B.hips && origHipY.current === null) {
-      origHipY.current = B.hips.position.y;
-      origHipZ.current = B.hips.position.z;
-    }
-    // Arms down from the T-pose, elbows bent
-    B.lArm?.rotation.set(0.2, 0.2, 1.2);
-    B.rArm?.rotation.set(0.2, -0.2, -1.2);
-    B.lForeArm?.rotation.set(-0.5, 0.3, 0);
-    B.rForeArm?.rotation.set(-0.5, -0.3, 0);
-    ready.current = true;
-  }, [scene]);
-
-  useFrame((_, delta) => {
-    if (!ready.current) return;
-    const B = bonesRef.current;
+  useFrame(({ clock }, delta) => {
+    const { B, bones, stand, sit } = rig;
     const c = step(delta);
-    const sw = c.sit;
-    rootRef.current.position.set(lerp(ASIDE.x, 0, sw), 0, 0.15 + lerp(ASIDE.z, 0, sw));
+    const s = c.sit;
 
-    const crossL = Math.max(c.cross, 0), crossR = Math.max(-c.cross, 0);
-    if (B.lThigh) {
-      B.lThigh.rotation.x = lerp(0, -1.4 + c.thigh, sw) - 0.3 * crossL * sw;
-      B.lThigh.rotation.z = -0.38 * crossL * sw;
+    // Base pose: standing ↔ seated.
+    for (const b of bones) {
+      const a = stand.get(b), z = sit.get(b);
+      b.quaternion.slerpQuaternions(a.q, z.q, s);
+      b.position.lerpVectors(a.p, z.p, s);
     }
-    if (B.rThigh) {
-      B.rThigh.rotation.x = lerp(0, -1.4 + c.thigh, sw) - 0.3 * crossR * sw;
-      B.rThigh.rotation.z = 0.38 * crossR * sw;
+    rootRef.current.position.set(
+      lerp(ASIDE.x, 0, s),
+      SEAT.y * s,
+      lerp(ASIDE.z, SEAT.z, s) + c.slide * s,
+    );
+
+    // Upper body: a true hip hinge (the thighs are counter-turned below),
+    // rounding and side bend spread up the spine, and the neck partly undoing
+    // the bend so the head stays near level. Plus a slow breath.
+    const breath = 0.012 * Math.sin(clock.elapsedTime * 1.7);
+    turn(B.Hips, AX, c.hinge * s);
+    turn(B.Spine, AX, c.flex * 0.3 * s);
+    turn(B.Spine, AZ, -c.bend * 0.42 * s);
+    turn(B.Spine1, AX, c.flex * 0.4 * s);
+    turn(B.Spine1, AZ, -c.bend * 0.35 * s);
+    turn(B.Spine2, AX, c.flex * 0.3 * s - breath);
+    turn(B.Spine2, AZ, -c.bend * 0.23 * s);
+    turn(B.Neck, AZ, c.bend * 0.4 * s);
+    turn(B.Head, AX, c.head * s);
+
+    // Legs: thighs keep their angle through the hip hinge, tilt and knee bend
+    // per class. A crossed leg lifts and swings over the other knee, its shin
+    // hanging further forward.
+    for (const [side, up, low] of [[1, B.LeftUpLeg, B.LeftLeg], [-1, B.RightUpLeg, B.RightLeg]]) {
+      const over = Math.max(c.cross * side, 0) * s;
+      turn(up, AX, -c.hinge * s + c.thigh * s - 0.34 * over);
+      turn(up, AY, -side * 0.4 * over);
+      turn(low, AX, c.knee * s - 0.45 * over);
     }
-    if (B.lShin) B.lShin.rotation.x = lerp(0, -1.6 - c.knee, sw) + 0.35 * crossL * sw;
-    if (B.rShin) B.rShin.rotation.x = lerp(0, -1.6 - c.knee, sw) + 0.35 * crossR * sw;
-    if (B.lFoot) B.lFoot.rotation.x = lerp(0, 0.5, sw);
-    if (B.rFoot) B.rFoot.rotation.x = lerp(0, 0.5, sw);
-    if (B.hips) {
-      B.hips.position.y = lerp(origHipY.current || 0.9, 0.6, sw);
-      B.hips.position.z = origHipZ.current + c.slide * sw;
-    }
-    const fwd = c.hinge + c.flex;
-    [B.spine, B.spine1, B.spine2].filter(Boolean).forEach((bone, i) => {
-      const w = [0.4, 0.35, 0.25][i];
-      bone.rotation.x = fwd * w * sw;
-      bone.rotation.z = c.bend * w * sw;
-    });
-    if (B.head) B.head.rotation.x = c.head * sw;
+    // Arms: hanging when standing; seated, each hand is placed back on its
+    // thigh (after the legs are posed) so it never sinks into the leg.
+    turn(B.LeftArm, AZ, -0.4 * (1 - s));
+    turn(B.RightArm, AZ, 0.4 * (1 - s));
+    restHand(B.LeftArm, B.LeftForeArm, B.LeftHand, B.LeftHandMiddle1, B.LeftUpLeg, B.LeftLeg, HAND_REST.left, s);
+    restHand(B.RightArm, B.RightForeArm, B.RightHand, B.RightHandMiddle1, B.RightUpLeg, B.RightLeg, HAND_REST.right, s);
   });
 
-  return <group ref={rootRef}><primitive object={scene} /></group>;
+  return (
+    <group ref={rootRef} scale={rig.unit}>
+      <primitive object={scene} />
+    </group>
+  );
 }
+
+useGLTF.preload(MODEL_URL);
 
 /* ─────────────────────────── Built-in figure ────────────────────────────
    A plain art-mannequin, built from primitives in a joint hierarchy so each
@@ -323,7 +444,7 @@ class ModelBoundary extends React.Component {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   componentDidCatch() {
-    console.info('DrexCharacter.glb unavailable — using the built-in figure. '
+    console.info(`${MODEL_URL} unavailable — using the built-in figure. `
       + 'Put the file in frontend/public/ to use it.');
   }
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
@@ -334,31 +455,31 @@ class ModelBoundary extends React.Component {
 const MAT_EDGE = '#C4775B';
 const HEAT_FLOOR = 24;   // colour-scale floor in 8-bit counts, as on the 2D map
 
-/** Live pressure as a 10×10 texture, upscaled smoothly by the GPU.
+/** Live pressure as an n×n texture, upscaled smoothly by the GPU.
+ *  `pick` returns this mat's grid from the latest frame (or null), and
  *  `cellToTexel` says where each mat cell lands for this surface. */
-function useHeatTexture(frameRef, mode, cellToTexel) {
+function useHeatTexture(frameRef, pick, cellToTexel, n = 10, floor = HEAT_FLOOR) {
   const tex = useMemo(() => {
-    const t = new THREE.DataTexture(new Uint8Array(100 * 4).fill(255), 10, 10, THREE.RGBAFormat);
+    const t = new THREE.DataTexture(new Uint8Array(n * n * 4).fill(255), n, n, THREE.RGBAFormat);
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearFilter;
     t.colorSpace = THREE.SRGBColorSpace;
     t.needsUpdate = true;
     return t;
-  }, []);
-  const scale = useRef(HEAT_FLOOR);
+  }, [n]);
+  const scale = useRef(floor);
 
   useFrame(() => {
-    const f = frameRef?.current;
-    const g = f && f.mode === mode ? f.grid : null;
+    const g = pick(frameRef?.current);
     let peak = 0;
-    if (g) for (let i = 0; i < 100; i++) if (g[i] > peak) peak = g[i];
-    scale.current = Math.max(peak, scale.current * 0.985, HEAT_FLOOR);
+    if (g) for (let i = 0; i < n * n; i++) if (g[i] > peak) peak = g[i];
+    scale.current = Math.max(peak, scale.current * 0.985, floor);
 
     const d = tex.image.data;
-    for (let r = 0; r < 10; r++) {
-      for (let c = 0; c < 10; c++) {
-        const [cr, cg, cb] = rampColor(g ? g[r * 10 + c] / scale.current : 0);
-        const o = cellToTexel(r, c) * 4;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const [cr, cg, cb] = rampColor(g ? g[r * n + c] / scale.current : 0);
+        const o = cellToTexel(r, c, n) * 4;
         d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
       }
     }
@@ -368,27 +489,34 @@ function useHeatTexture(frameRef, mode, cellToTexel) {
 }
 
 // Seat mat lies flat: texel row 0 is the front edge; +x is the sitter's left.
-const seatTexel = (r, c) => r * 10 + (9 - c);
+const seatTexel = (r, c, n) => r * n + (n - 1 - c);
 // Backrest mat stands upright: texel row 0 is the bottom; +x is the sitter's left.
-const backTexel = (r, c) => (9 - r) * 10 + (9 - c);
+const backTexel = (r, c, n) => (n - 1 - r) * n + (n - 1 - c);
 
-/** The 10×10 sensor lines, drawn once. */
-function useGridTexture() {
+// Which grid each mat shows. In dual mode one frame carries both mats.
+const PICK = {
+  seat:     (f) => (f && (f.mode === 'seat' || f.mode === 'dual') ? f.grid : null),
+  backrest: (f) => (f && f.mode === 'backrest' ? f.grid : f?.mode === 'dual' ? f.back?.grid ?? null : null),
+};
+
+/** The n×n sensor lines, drawn once. */
+function useGridTexture(cells = 10) {
   return useMemo(() => {
-    const n = 256, cv = document.createElement('canvas');
+    const n = 256;
+    const cv = document.createElement('canvas');
     cv.width = cv.height = n;
     const ctx = cv.getContext('2d');
     ctx.strokeStyle = 'rgba(61,46,36,0.28)';
     ctx.lineWidth = 1.5;
-    for (let i = 1; i < 10; i++) {
-      const p = Math.round((i / 10) * n) + 0.5;
+    for (let i = 1; i < cells; i++) {
+      const p = Math.round((i / cells) * n) + 0.5;
       ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, n); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(n, p); ctx.stroke();
     }
     const t = new THREE.CanvasTexture(cv);
     t.colorSpace = THREE.SRGBColorSpace;
     return t;
-  }, []);
+  }, [cells]);
 }
 
 /**
@@ -397,9 +525,10 @@ function useGridTexture() {
  * solid where you can see the mat, dashed where the sitter covers it.
  * Built in its local XY plane, facing +z.
  */
-function SensorMat({ frameRef, mode, size, ...placement }) {
-  const heat = useHeatTexture(frameRef, mode, mode === 'seat' ? seatTexel : backTexel);
-  const grid = useGridTexture();
+function SensorMat({ frameRef, mode, size, cells = 10, ...placement }) {
+  const heat = useHeatTexture(frameRef, PICK[mode], mode === 'seat' ? seatTexel : backTexel,
+    cells, cells === 4 ? 8 : HEAT_FLOOR);
+  const grid = useGridTexture(cells);
   const [w, h] = size;
   const rim = 0.012;
   const outline = useMemo(() => {
@@ -449,8 +578,9 @@ function Chair({ mode, frameRef }) {
         <RoundedBox args={[0.52, 0.6, 0.05]} radius={0.022} smoothness={4}>
           <meshStandardMaterial color={CUSHION} roughness={0.8} />
         </RoundedBox>
-        {mode === 'backrest' && (
-          <SensorMat frameRef={frameRef} mode="backrest" size={[0.42, 0.5]} position={[0, 0, 0.035]} />
+        {(mode === 'backrest' || mode === 'dual') && (
+          <SensorMat frameRef={frameRef} mode="backrest" size={[0.42, 0.5]} position={[0, 0, 0.035]}
+            cells={mode === 'dual' ? 4 : 10} />
         )}
       </group>
       {[-0.23, 0.23].map((x) => (
@@ -466,7 +596,7 @@ function Chair({ mode, frameRef }) {
         </mesh>
       ))}
 
-      {mode === 'seat' && (
+      {(mode === 'seat' || mode === 'dual') && (
         <SensorMat frameRef={frameRef} mode="seat" size={[0.44, 0.42]}
           position={[0, 0.49, 0.1]} rotation={[-Math.PI / 2, 0, 0]} />
       )}
@@ -546,7 +676,8 @@ export default function PostureModel({ posture, mode = 'seat', frameRef }) {
     <div className="card model-card">
       <div className="card-title">Posture visualisation</div>
       <div className="card-subtitle">
-        Pose follows the model’s prediction · the {mode === 'seat' ? 'seat' : 'backrest'} mat shows live pressure
+        Pose follows the model’s prediction ·{' '}
+        {mode === 'dual' ? 'both mats show' : `the ${mode === 'seat' ? 'seat' : 'backrest'} mat shows`} live pressure
       </div>
 
       <div className="model-container">

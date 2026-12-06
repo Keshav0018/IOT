@@ -53,7 +53,8 @@ function DivergingBar({ value, limit = 40, negative, positive }) {
 
 export default function StatsColumn({ data, mode, onReset }) {
   const live = data?.mode === mode ? data : null;
-  const copy = MODE_COPY[mode];
+  const copy = MODE_COPY[mode] ?? MODE_COPY.seat;
+  const back = live?.back;
   const score = live?.score ?? null;
   const status = statusFor(score);
   const posture = live?.posture;
@@ -111,6 +112,22 @@ export default function StatsColumn({ data, mode, onReset }) {
             </div>
           </div>
         </div>
+        {mode === 'dual' && (
+          <div className="kpi-row">
+            <div className="kpi">
+              <div className="kpi-value">{back ? Math.round(back.total) : 0}</div>
+              <div className="kpi-label">Backrest counts</div>
+            </div>
+            <div className="kpi">
+              <div className="kpi-value">{back?.contact ?? 0}<span className="kpi-unit">/16</span></div>
+              <div className="kpi-label">Back cells in contact</div>
+            </div>
+            <div className="kpi">
+              <div className="kpi-value sm">{back?.touching ? 'Yes' : 'No'}</div>
+              <div className="kpi-label">Back supported</div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── Session ── */}
