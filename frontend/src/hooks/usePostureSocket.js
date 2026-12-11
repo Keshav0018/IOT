@@ -1,10 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-
-// In dev the dashboard runs on Vite (5173) and talks to FastAPI on 3000; when
-// FastAPI serves the built dashboard itself, it's the same origin.
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL
-  || (import.meta.env.DEV ? 'http://localhost:3000' : window.location.origin);
-const WS_URL = `${BACKEND_URL.replace(/^http/, 'ws')}/ws`;
+import { WS_URL } from '../lib/api';
+import { loadAlertConfig, saveAlertConfig } from '../lib/prefs';
 
 const CELLS         = 100;
 const GRID_ALPHA    = 0.45;  // per-cell smoothing; lower = calmer, laggier
@@ -13,6 +9,7 @@ const UI_INTERVAL   = 100;   // ms between React re-renders of the numbers
 const HISTORY_STEP  = 250;   // ms between timeline samples
 const MAX_HISTORY   = 120;   // 120 × 250ms = 30s of trend
 const MAX_TRAIL     = 45;    // CoP trail length
+const MAX_ALERTS    = 200;
 
 const ema = (prev, next, a) => (prev == null ? next : prev + a * (next - prev));
 
@@ -21,13 +18,19 @@ const ema = (prev, next, a) => (prev == null ? next : prev + a * (next - prev));
  * canvas reads inside its own animation loop, and React state updates at a
  * calm 10 Hz for text and charts. Same data, two clocks.
  */
-export function usePostureSocket() {
+const MAX_ROWS = 1800;   // 30 min at 1 Hz kept in memory; exports fetch the server log
+
+export function usePostureSocket({ onAlert } = {}) {
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState(null);
   const [models, setModels] = useState(null);
   const [data, setData] = useState(null);
   const [history, setHistory] = useState([]);
   const [error, setError] = useState(null);
+  const [alerts, setAlerts] = useState([]);       // newest first
+  const [rows, setRows] = useState([]);           // 1 Hz data log, oldest first
+  const onAlertRef = useRef(onAlert);
+  onAlertRef.current = onAlert;
 
   const frameRef    = useRef(null);
   const trailRef    = useRef([]);
@@ -151,10 +154,19 @@ export function usePostureSocket() {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'frame') onFrame(msg);
         else if (msg.type === 'status') setStatus(msg);
-        else if (msg.type === 'hello') {
+        else if (msg.type === 'row') setRows((prev) => (prev.length >= MAX_ROWS ? [...prev.slice(-MAX_ROWS + 1), msg.row] : [...prev, msg.row]));
+        else if (msg.type === 'alert') {
+          setAlerts((prev) => [msg, ...prev].slice(0, MAX_ALERTS));
+          onAlertRef.current?.(msg);
+        } else if (msg.type === 'hello') {
           setModels(msg.models);
           setStatus(msg.status);
+          setAlerts((msg.alerts ?? []).slice().reverse());
+          setRows(msg.log ?? []);
           if (msg.latest) onFrame(msg.latest);
+          // Thresholds chosen on this device win over the server's defaults.
+          const cfg = loadAlertConfig();
+          if (Object.keys(cfg).length) ws.send(JSON.stringify({ type: 'setAlertConfig', config: cfg }));
         } else if (msg.type === 'error') setError(msg.message);
       };
       ws.onclose = () => {
@@ -182,8 +194,13 @@ export function usePostureSocket() {
     tare:           useCallback(() => send('tare'), [send]),
     flip:           useCallback((axes) => send('setOrientation', axes), [send]),
     setCalibration: useCallback((c) => send('setCalibration', c), [send]),
-    resetSession:   useCallback(() => { send('resetSession'); resetTracking(); }, [send, resetTracking]),
+    resetSession:   useCallback(() => { send('resetSession'); resetTracking(); setRows([]); }, [send, resetTracking]),
+    setAlertConfig: useCallback((config) => { saveAlertConfig(config); send('setAlertConfig', { config }); }, [send]),
+    snoozeAlerts:   useCallback((minutes) => send('snoozeAlerts', { minutes }), [send]),
+    clearAlerts:    useCallback(() => { send('clearAlerts'); setAlerts([]); }, [send]),
+    testAlert:      useCallback(() => send('testAlert'), [send]),
+    simulateAlert:  useCallback((kind) => send('simulateAlert', { kind }), [send]),
   };
 
-  return { connected, status, models, data, history, error, frameRef, trailRef, ...actions };
+  return { connected, status, models, data, history, error, alerts, rows, frameRef, trailRef, ...actions };
 }

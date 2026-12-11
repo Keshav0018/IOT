@@ -19,6 +19,8 @@ simulator · CSV replay ────────────┘                 
 
 ## Quick start
 
+Full run guide, every setting and troubleshooting: **[RUN.md](RUN.md)**.
+
 **Backend**
 
 ```bash
@@ -29,7 +31,7 @@ pip install -r requirements.txt
 
 python -m app                     # public MQTT (default)
 SOURCE=direct python -m app       # laptop joined the ESP32's own Wi-Fi
-SOURCE=sim python -m app          # no hardware: cycles through every posture
+SOURCE=sim python -m app          # no hardware: scripted session that triggers real alerts
 ```
 
 **Dashboard**
@@ -131,3 +133,12 @@ Run the tests: `cd backend && python -m pytest -q`.
 
 - 3D figure: the dashboard loads `frontend/public/boy_sitting.glb` (a Mixamo-rigged avatar; one upright frame of its seated clip is the base pose) and falls back to a built-in mannequin if the file is missing. Static assets belong in `frontend/public/`, because `npm run build` empties `frontend/dist/`.
 - `backend/pressure_dataset_20260805_131555.csv` is an early capture you can play back with `SOURCE=replay REPLAY=pressure_dataset_20260805_131555.csv python -m app`.
+
+## App: alerts, AI coach, install
+
+The dashboard has four tabs: **Live** (the dashboard above), **Alerts**, **AI Coach** and **Settings**.
+
+- **Alerts** come from the backend (`backend/app/alerts.py`) over the WebSocket while the app is open: poor posture held too long, leaning to one side, a low average score, break reminders, good-posture streaks, and the sensor going offline. Each shows as a pop-up with a chime, and as a system notification when the window is in the background (allow notifications in Settings). Thresholds are editable in Settings and saved per device.
+- **Simulator (`SOURCE=sim`)** plays a scripted sitting session (`backend/app/sources/sim_source.py`) that loops every 7½ min (Seat + back). Its poor postures are held long enough to fire real alerts with the default thresholds: the first at about 1:30, then roughly every 1½–3 min. In Seat + back mode it replays real frames from the 13-person dataset (`sim_dual.npz`), so both the ML and rule-based detectors recognise every step. The Alerts tab shows the script's timeline with expected-alert markers, a live monitor of every rule's timer, and a "How alerts work" guide.
+- **AI Coach** uses Groq. Put `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default `openai/gpt-oss-120b`) in `backend/.env`; see `backend/.env.example`. The key stays on the backend, and only session totals are sent to Groq (`GET /api/ai/summary` shows exactly what's sent).
+- **Install (PWA):** after `npm run build`, open `http://localhost:3000` and use "Install app". On another device, `http://<laptop-ip>:3000` works in the browser, but installing and system notifications need HTTPS there.

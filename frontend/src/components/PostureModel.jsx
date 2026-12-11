@@ -452,7 +452,7 @@ class ModelBoundary extends React.Component {
 
 /* ────────────────────────────── Sensor mat ────────────────────────────── */
 
-const MAT_EDGE = '#C4775B';
+const MAT_EDGE = '#0F766E';
 const HEAT_FLOOR = 24;   // colour-scale floor in 8-bit counts, as on the 2D map
 
 /** Live pressure as an n×n texture, upscaled smoothly by the GPU.
@@ -506,7 +506,7 @@ function useGridTexture(cells = 10) {
     const cv = document.createElement('canvas');
     cv.width = cv.height = n;
     const ctx = cv.getContext('2d');
-    ctx.strokeStyle = 'rgba(61,46,36,0.28)';
+    ctx.strokeStyle = 'rgba(30,42,59,0.28)';
     ctx.lineWidth = 1.5;
     for (let i = 1; i < cells; i++) {
       const p = Math.round((i / cells) * n) + 0.5;
@@ -559,8 +559,8 @@ function SensorMat({ frameRef, mode, size, cells = 10, ...placement }) {
 
 /* ─────────────────────────────── Chair ──────────────────────────────── */
 
-const CUSHION = '#EAE0D3';
-const FRAME = '#8B7968';
+const CUSHION = '#EDE8DF';
+const FRAME = '#667085';
 
 function Chair({ mode, frameRef }) {
   const legs = [[-0.235, 0.32], [0.235, 0.32], [-0.235, -0.12], [0.235, -0.12]];
@@ -607,11 +607,15 @@ function Chair({ mode, frameRef }) {
 /* ─────────────────────────────── Scene ──────────────────────────────── */
 
 const CAM_DIST = 3.05, CAM_Y = 1.32, LOOK_Y = 0.6, LOOK_Z = 0.2;
+// Scene width (m) that must stay in view. Narrow, tall views (phones) pull
+// the camera back so the chair and sitter aren't cropped at the sides.
+const SCENE_W = 2.1;
+const HALF_FOV = (40 / 2) * (Math.PI / 180);
 
 /** Swings the camera to the angle that shows the current posture best.
  *  Dragging the view hands control to you; it resumes 8 s after you let go. */
 function CameraRig({ posture, controls }) {
-  const { camera } = useThree();
+  const { camera, size } = useThree();
   const userUntil = useRef(0);
   const goal = useMemo(() => new THREE.Vector3(), []);
   const look = useMemo(() => new THREE.Vector3(0, LOOK_Y, LOOK_Z), []);
@@ -634,7 +638,9 @@ function CameraRig({ posture, controls }) {
     const k = Math.min(delta * 1.6, 1);
     lookGoal.set(0, pose.lookY ?? LOOK_Y, LOOK_Z);
     look.lerp(lookGoal, k);
-    goal.set(Math.sin(pose.view) * CAM_DIST, CAM_Y + (look.y - LOOK_Y), LOOK_Z + Math.cos(pose.view) * CAM_DIST);
+    const aspect = size.width / Math.max(size.height, 1);
+    const dist = Math.max(CAM_DIST, SCENE_W / (2 * Math.tan(HALF_FOV) * aspect));
+    goal.set(Math.sin(pose.view) * dist, CAM_Y + (look.y - LOOK_Y), LOOK_Z + Math.cos(pose.view) * dist);
     camera.position.lerp(goal, k);
     controls.current?.target.copy(look);
     camera.lookAt(look);
@@ -646,11 +652,11 @@ function CameraRig({ posture, controls }) {
 function SceneLighting() {
   return (
     <>
-      <ambientLight intensity={0.7} color="#FAF6F1" />
-      <directionalLight position={[3, 8, 5]} intensity={1.5} color="#FFF5EB" />
-      <directionalLight position={[-3, 5, -3]} intensity={0.55} color="#E8DED1" />
+      <ambientLight intensity={0.7} color="#F7F5F0" />
+      <directionalLight position={[3, 8, 5]} intensity={1.5} color="#FFFDF8" />
+      <directionalLight position={[-3, 5, -3]} intensity={0.55} color="#E2DDD2" />
       <directionalLight position={[-2, 2, 4]} intensity={0.4} color="#FFFFFF" />
-      <hemisphereLight skyColor="#FAF6F1" groundColor="#8B7968" intensity={0.5} />
+      <hemisphereLight skyColor="#F7F5F0" groundColor="#667085" intensity={0.5} />
     </>
   );
 }
@@ -661,7 +667,7 @@ function Spinner() {
   return (
     <mesh ref={ref} position={[0, 0.8, 0]}>
       <torusGeometry args={[0.25, 0.05, 8, 24]} />
-      <meshStandardMaterial color="#C4775B" />
+      <meshStandardMaterial color="#0F766E" />
     </mesh>
   );
 }
@@ -699,7 +705,7 @@ export default function PostureModel({ posture, mode = 'seat', frameRef }) {
             </ModelBoundary>
           </Suspense>
           <ContactShadows position={[0, 0.001, 0]} opacity={0.42} scale={3} blur={2.4}
-            far={1.4} resolution={512} color="#3D2E24" />
+            far={1.4} resolution={512} color="#1E2A3B" />
           <OrbitControls
             ref={controls}
             enablePan={false}

@@ -14,6 +14,26 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_DIR = BACKEND_DIR.parent
 
 
+def _load_dotenv() -> None:
+    """KEY=value lines from backend/.env (then the repo root's .env) fill in
+    variables the shell didn't set. Secrets like GROQ_API_KEY live there."""
+    for path in (BACKEND_DIR / ".env", REPO_DIR / ".env"):
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip().removeprefix("export ").strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v and k not in os.environ:
+                os.environ[k] = v
+
+
+_load_dotenv()
+
+
 def _flag(name: str, default: bool) -> bool:
     v = os.environ.get(name)
     return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")

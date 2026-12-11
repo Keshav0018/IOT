@@ -5,9 +5,9 @@ import { MODE_COPY } from '../postures';
    Magnitude is the only thing encoded here, so a single hue is correct;
    a rainbow would invent categories the data doesn't have. */
 const RAMP = [
-  [250, 246, 241], [246, 231, 218], [240, 211, 190], [230, 183, 154],
-  [216, 154, 120], [196, 119,  91], [172,  93,  66], [143,  70,  46],
-  [112,  50,  30], [ 78,  32,  19],
+  [247, 245, 240], [255, 255, 217], [237, 248, 177], [199, 233, 180],
+  [127, 205, 187], [ 65, 182, 196], [ 29, 145, 192], [ 34,  94, 168],
+  [ 37,  52, 148], [  8,  29,  88],
 ];
 
 export const RAMP_CSS = RAMP.map(([r, g, b]) => `rgb(${r},${g},${b})`);
@@ -253,7 +253,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
             if (showValues) {
               // Text sitting inside a colored fill picks ink or white by the
               // fill's darkness, so it always clears contrast.
-              ctx.fillStyle = t > 0.55 ? '#FFFFFF' : '#3D2E24';
+              ctx.fillStyle = t > 0.62 ? '#FFFFFF' : '#1E2A3B';
               ctx.fillText(String(Math.round(raw)),
                            ox + c * cw + cw / 2, oy + r * ch + ch / 2);
             }
@@ -268,14 +268,14 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
       const gut = PAD_L - 9;
       const baseX = ox - 6, baseY = oy + fh + 6;
 
-      ctx.strokeStyle = 'rgba(61,46,36,0.12)';
+      ctx.strokeStyle = 'rgba(30,42,59,0.12)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(baseX + 0.5, oy); ctx.lineTo(baseX + 0.5, oy + fh);
       ctx.moveTo(ox, baseY + 0.5); ctx.lineTo(ox + fw, baseY + 0.5);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(196,119,91,0.5)';
+      ctx.fillStyle = 'rgba(15,118,110,0.5)';
       const bh = fh / ROWS, bw = fw / COLS;
       for (let r = 0; r < ROWS; r++) {
         const len = (frame.rowProfile[r] / rowMax) * gut;
@@ -290,7 +290,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
       if (matRef.current === 'backrest') drawZones(ctx, ox, oy, fw, fh, ROWS);
 
       /* ── Seat outline ── */
-      ctx.strokeStyle = 'rgba(61,46,36,0.14)';
+      ctx.strokeStyle = 'rgba(30,42,59,0.14)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(ox + 0.5, oy + 0.5, fw - 1, fh - 1, 10);
@@ -300,7 +300,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
         if (!frame.touching) drawEmpty(ctx, ox, oy, fw, fh);
         const hb = hoverRef.current;
         if (hb) {
-          ctx.strokeStyle = 'rgba(61,46,36,0.75)';
+          ctx.strokeStyle = 'rgba(30,42,59,0.75)';
           ctx.lineWidth = 2;
           ctx.strokeRect(ox + hb.col * bw, oy + hb.row * bh, bw, bh);
         }
@@ -317,7 +317,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
       if (trail.length > 1) {
         for (let i = 1; i < trail.length; i++) {
           const a = toPx(trail[i - 1]), b = toPx(trail[i]);
-          ctx.strokeStyle = `rgba(30,134,201,${(i / trail.length) * 0.5})`;
+          ctx.strokeStyle = `rgba(124,92,219,${(i / trail.length) * 0.5})`;
           ctx.lineWidth = 2;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -329,7 +329,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
 
       /* ── Centre of pressure + the seat centre it should sit near ── */
       const centre = toPx({ x: 0, y: 0 });
-      ctx.strokeStyle = 'rgba(61,46,36,0.25)';
+      ctx.strokeStyle = 'rgba(30,42,59,0.25)';
       ctx.setLineDash([3, 4]);
       ctx.beginPath();
       ctx.moveTo(ox, centre.y);  ctx.lineTo(ox + fw, centre.y);
@@ -341,7 +341,7 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
       ctx.beginPath();
       ctx.moveTo(centre.x, centre.y);
       ctx.lineTo(cop.x, cop.y);
-      ctx.strokeStyle = 'rgba(30,134,201,0.45)';
+      ctx.strokeStyle = 'rgba(124,92,219,0.45)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -352,13 +352,13 @@ function MapCanvas({ frameRef, trailRef, mat, layer, axes, view, small = false, 
       ctx.fill();
       ctx.beginPath();
       ctx.arc(cop.x, cop.y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = '#1E86C9';
+      ctx.fillStyle = '#7C5CDB';
       ctx.fill();
 
       /* ── Hovered cell ── */
       const h = hoverRef.current;
       if (h) {
-        ctx.strokeStyle = 'rgba(61,46,36,0.75)';
+        ctx.strokeStyle = 'rgba(30,42,59,0.75)';
         ctx.lineWidth = 2;
         ctx.strokeRect(ox + h.col * bw, oy + h.row * bh, bw, bh);
       }
@@ -456,7 +456,7 @@ function drawZones(ctx, ox, oy, fw, fh, ROWS) {
     { from: 7, to: 10, label: 'Lumbar' },
   ];
   ctx.save();
-  ctx.strokeStyle = 'rgba(61,46,36,0.35)';
+  ctx.strokeStyle = 'rgba(30,42,59,0.35)';
   ctx.lineWidth = 1;
   ctx.setLineDash([2, 3]);
   ctx.font = '600 10px "DM Sans", system-ui, sans-serif';
@@ -473,14 +473,14 @@ function drawZones(ctx, ox, oy, fw, fh, ROWS) {
     const lx = ox + fw - 6, ly = y0 + 5;
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.fillRect(lx - tw - 5, ly - 2, tw + 10, 15);
-    ctx.fillStyle = '#6B5647';
+    ctx.fillStyle = '#475467';
     ctx.fillText(z.label, lx, ly);
   }
   ctx.restore();
 }
 
 function drawEmpty(ctx, ox, oy, fw, fh) {
-  ctx.fillStyle = 'rgba(139,121,104,0.75)';
+  ctx.fillStyle = 'rgba(102,112,133,0.75)';
   ctx.font = '500 12px "DM Sans", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('No load detected', ox + fw / 2, oy + fh / 2);

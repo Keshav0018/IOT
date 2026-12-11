@@ -9,8 +9,8 @@ import { MODE_COPY, TIERS, postureOf, tierOf } from '../postures';
 /* Two series, one shared unit (% of load either side of centre), one axis.
    Validated pair: CVD ΔE 16.9, normal-vision ΔE 24.1, both ≥3:1 on white. */
 const seriesFor = (mode) => [
-  { key: 'balanceLR', name: 'Left ↔ right', color: '#1E86C9' },
-  { key: 'balanceFB', name: (MODE_COPY[mode] ?? MODE_COPY.seat).vert.name, color: '#C4775B' },
+  { key: 'balanceLR', name: 'Left ↔ right', color: 'var(--series-1)' },
+  { key: 'balanceFB', name: (MODE_COPY[mode] ?? MODE_COPY.seat).vert.name, color: 'var(--series-2)' },
 ];
 
 function CustomTooltip({ active, payload, label }) {
@@ -63,11 +63,11 @@ export default function LineGraph({ history, data, mode = 'seat' }) {
       <div className="graph-container">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={history} margin={{ top: 8, right: 16, bottom: 0, left: -12 }}>
-            <CartesianGrid stroke="#EFE7DC" vertical={false} />
+            <CartesianGrid stroke="#EEEAE2" vertical={false} />
             <XAxis
               dataKey="time"
-              tick={{ fill: '#8B7968', fontSize: 11 }}
-              axisLine={{ stroke: '#E8DFD3' }}
+              tick={{ fill: '#667085', fontSize: 11 }}
+              axisLine={{ stroke: '#E6E1D7' }}
               tickLine={false}
               minTickGap={48}
             />
@@ -75,13 +75,13 @@ export default function LineGraph({ history, data, mode = 'seat' }) {
               domain={[-100, 100]}
               ticks={[-100, -50, 0, 50, 100]}
               tickFormatter={(v) => `${v}%`}
-              tick={{ fill: '#8B7968', fontSize: 11 }}
+              tick={{ fill: '#667085', fontSize: 11 }}
               axisLine={false}
               tickLine={false}
               width={48}
             />
-            <ReferenceLine y={0} stroke="#C3BAAC" strokeWidth={1} />
-            <Tooltip content={<CustomTooltip />} cursor={{ stroke: '#C3BAAC', strokeWidth: 1 }} />
+            <ReferenceLine y={0} stroke="#B4BAC4" strokeWidth={1} />
+            <Tooltip content={<CustomTooltip />} cursor={{ stroke: '#B4BAC4', strokeWidth: 1 }} />
             {SERIES.map((s) => (
               <Line
                 key={s.key}

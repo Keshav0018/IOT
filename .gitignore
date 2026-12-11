@@ -6,6 +6,9 @@ Thumbs.db
 *.swp
 
 # Secrets
+.env
+.env.*
+!.env.example
 
 # Logs
 *.log

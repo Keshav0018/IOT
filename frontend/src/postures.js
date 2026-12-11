@@ -9,7 +9,7 @@ export const TIERS = {
   warning:  { color: '#FAB219', icon: '▲', label: 'Fair' },
   serious:  { color: '#EC835A', icon: '◆', label: 'Poor' },
   critical: { color: '#D03B3B', icon: '■', label: 'Bad' },
-  idle:     { color: '#E8DED1', icon: '○', label: 'Away' },
+  idle:     { color: '#E2DDD2', icon: '○', label: 'Away' },
 };
 
 export const POSTURES = {

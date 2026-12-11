@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -26,6 +27,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import ai
+from .alerts import AlertEngine
 from .config import DUAL_ENGINES, MODES, REPO_DIR, SOURCES, settings
 from .ml import load_models
 from .pipeline import Pipeline, RawFrame
@@ -36,6 +39,33 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(na
 log = logging.getLogger("posture")
 
 
+LOG_STEP_S = 1.0
+LOG_MAX_ROWS = 7200
+LOG_HELLO_ROWS = 300
+
+
+def log_row(out: dict) -> dict:
+    """One compact row of the data log, taken from a processed frame."""
+    back = out.get("back") or {}
+    cop = out.get("cop") or {}
+    return {
+        "t": round(out["t"]),
+        "mode": out.get("mode"),
+        "sitting": bool(out.get("sitting")),
+        "posture": out.get("posture"),
+        "confidence": (out.get("model") or {}).get("confidence"),
+        "score": out.get("score"),
+        "total": out.get("total"),
+        "contact": out.get("contact"),
+        "balanceLR": out.get("balanceLR"),
+        "balanceFB": out.get("balanceFB"),
+        "copX": cop.get("x"),
+        "copY": cop.get("y"),
+        "backTotal": back.get("total"),
+        "backTouching": back.get("touching"),
+    }
+
+
 class Hub:
     """Owns the pipeline, the active source and the connected dashboards.
     All pipeline state is touched only on the event loop thread."""
@@ -43,6 +73,7 @@ class Hub:
     def __init__(self):
         self.models = load_models(settings.seat_path, settings.backrest_path, settings.dual_path)
         self.pipeline = Pipeline(settings, self.models)
+        self.alerts = AlertEngine()
         self.clients: set[WebSocket] = set()
         self.source: Source | None = None
         self.source_kind = settings.source
@@ -53,6 +84,9 @@ class Hub:
         self._fresh = asyncio.Event()
         self._last_status: str | None = None
         self._tasks: list[asyncio.Task] = []
+        # 1 Hz data log: the last 2 hours of rows, for the live table and exports.
+        self.log: deque[dict] = deque(maxlen=LOG_MAX_ROWS)
+        self._last_row_t = 0.0
 
     # ── sources ──
     def _submit(self, frame: RawFrame) -> None:
@@ -123,6 +157,14 @@ class Hub:
                 self.source.publish_result(out)
             self._outgoing = out
             self._fresh.set()
+            for alert in self.alerts.update(out):
+                await self.broadcast(alert)
+            now = time.time()
+            if now - self._last_row_t >= LOG_STEP_S:
+                self._last_row_t = now
+                row = log_row(out)
+                self.log.append(row)
+                await self.broadcast({"type": "row", "row": row})
 
     async def _emit_frames(self) -> None:
         """Trailing-edge throttle: always deliver the newest frame, at most
@@ -138,6 +180,8 @@ class Hub:
         while True:
             await asyncio.sleep(1.0)
             await self.broadcast_status()
+            for alert in self.alerts.tick():
+                await self.broadcast(alert)
 
     # ── outbound ──
     def status(self) -> dict:
@@ -158,12 +202,21 @@ class Hub:
             "inputFps": round(p._rate["fps"], 1),
             "availableSources": [s for s in SOURCES if s != "replay" or settings.replay_file],
             "mqtt": {"host": settings.mqtt_host, "port": settings.mqtt_port, "base": settings.mqtt_base},
+            "sim": self.source.info() if isinstance(self.source, SimSource) else None,
+            "alerts": self.alerts.status(),
+            "ai": {"configured": ai.configured(), "model": ai.model_name()},
         }
+
+    def ai_summary(self) -> dict:
+        p = self.pipeline
+        return ai.build_summary(p.latest, p.session, list(self.alerts.timeline), self.alerts.counts(), p.mode)
 
     def hello(self) -> dict:
         return {"type": "hello", "status": self.status(),
                 "models": {m: model.meta() for m, model in self.models.items()},
-                "latest": self.pipeline.latest}
+                "latest": self.pipeline.latest,
+                "alerts": list(self.alerts.history),
+                "log": list(self.log)[-LOG_HELLO_ROWS:]}
 
     async def broadcast_status(self, force: bool = False) -> None:
         st = self.status()
@@ -203,6 +256,19 @@ class Hub:
             p.set_calibration(cmd.get("weightKg"), cmd.get("gain"))
         elif kind == "resetSession":
             p.reset_session()
+            self.alerts.reset()
+            self.log.clear()
+        elif kind == "setAlertConfig":
+            self.alerts.config.update(cmd.get("config") or {})
+        elif kind == "snoozeAlerts":
+            self.alerts.snooze(float(cmd.get("minutes", 30)))
+        elif kind == "clearAlerts":
+            self.alerts.history.clear()
+        elif kind == "simulateAlert":
+            await self.broadcast(self.alerts.simulate(cmd.get("kind", "badPosture")))
+        elif kind == "testAlert":
+            await self.broadcast(self.alerts.custom(
+                "Test alert", "Notifications are working. You'll get alerts like this while the app is open."))
         else:
             raise ValueError(f"unknown command {kind!r}")
         await self.broadcast_status(force=True)
@@ -334,6 +400,88 @@ def predict(body: PredictIn):
     return {"mode": mode, "model": m.bundle["model"], "label": pred.label, "gated": pred.gated,
             "probs": pred.probs, "scores": pred.scores, "features": pred.features,
             "latencyMs": pred.latency_ms}
+
+
+# ─────────────────────────────── AI coach ──────────────────────────────────
+
+class AskIn(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    history: list[dict] = Field(default_factory=list)
+
+
+class AlertConfigIn(BaseModel):
+    config: dict
+
+
+class SnoozeIn(BaseModel):
+    minutes: float = Field(30, ge=0, le=24 * 60)
+
+
+@app.get("/api/ai/status")
+def ai_status():
+    return {"configured": ai.configured(), "model": ai.model_name()}
+
+
+@app.get("/api/ai/summary")
+def ai_summary():
+    """Exactly what the coach would be sent — nothing leaves the machine."""
+    return hub.ai_summary()
+
+
+@app.post("/api/ai/analyze")
+async def ai_analyze():
+    summary = hub.ai_summary()
+    try:
+        analysis = await asyncio.to_thread(ai.analyze, summary)
+    except ai.AIError as e:
+        raise HTTPException(502, str(e))
+    return {"analysis": analysis, "summary": summary, "model": ai.model_name(), "at": time.time() * 1000}
+
+
+@app.post("/api/ai/ask")
+async def ai_ask(body: AskIn):
+    try:
+        answer = await asyncio.to_thread(ai.ask, hub.ai_summary(), body.question, body.history)
+    except ai.AIError as e:
+        raise HTTPException(502, str(e))
+    return {"answer": answer, "model": ai.model_name()}
+
+
+# ───────────────────────────────── Alerts ──────────────────────────────────
+
+@app.get("/api/log")
+def data_log(minutes: float = 30):
+    """Rows of the 1 Hz data log from the last `minutes` (max 120), oldest first."""
+    since = time.time() * 1000 - max(0.0, min(minutes, 120.0)) * 60_000
+    rows = [r for r in hub.log if r["t"] >= since]
+    alerts = [a for a in hub.alerts.history if (a.get("at") or 0) >= since]
+    return {"minutes": minutes, "source": hub.source_kind, "mode": hub.pipeline.mode,
+            "rows": rows, "alerts": alerts}
+
+
+@app.get("/api/alerts")
+def alerts():
+    return {"alerts": list(hub.alerts.history), **hub.alerts.status()}
+
+
+@app.post("/api/alerts/config")
+async def alerts_config(body: AlertConfigIn):
+    return await _run({"type": "setAlertConfig", "config": body.config})
+
+
+class SimulateIn(BaseModel):
+    kind: str = "badPosture"
+
+
+@app.post("/api/alerts/simulate")
+async def alerts_simulate(body: SimulateIn):
+    """Fire a sample alert of one type, for demos."""
+    return await _run({"type": "simulateAlert", "kind": body.kind})
+
+
+@app.post("/api/alerts/snooze")
+async def alerts_snooze(body: SnoozeIn):
+    return await _run({"type": "snoozeAlerts", "minutes": body.minutes})
 
 
 # ─────────────────────────────── WebSocket ─────────────────────────────────
