@@ -5,10 +5,12 @@ import PostureModel from './components/PostureModel';
 import StatsColumn from './components/StatsColumn';
 import LineGraph from './components/LineGraph';
 import DataLog from './components/DataLog';
+import PostureTimeline from './components/PostureTimeline';
 import ModelPanel from './components/ModelPanel';
 import FeaturePanel from './components/FeaturePanel';
 import Icon from './components/Icon';
 import Toasts from './components/Toasts';
+import CalibrationWizard from './components/CalibrationWizard';
 import AlertsTab from './tabs/AlertsTab';
 import CoachTab from './tabs/CoachTab';
 import SettingsTab from './tabs/SettingsTab';
@@ -77,7 +79,10 @@ export default function App() {
     connected, status, models, data, history, error, alerts, rows, frameRef, trailRef,
     setMode, setDualEngine, setSource, tare, flip, setCalibration, resetSession,
     setAlertConfig, snoozeAlerts, clearAlerts, testAlert, simulateAlert,
+    calibProgress, calibResult, calibBegin, calibRecord, calibStop, calibTrain, calibSave, calibCancel, calibUse, calibDelete,
   } = usePostureSocket({ onAlert });
+  const calibActions = { calibBegin, calibRecord, calibStop, calibTrain, calibSave, calibCancel };
+  const [calibOpen, setCalibOpen] = useState(false);
 
   const setTab = useCallback((t) => {
     setTabState(t);
@@ -117,8 +122,23 @@ export default function App() {
   // Seat + back first when the backend has the dual model loaded.
   const modes = models?.dual ? ['dual', 'seat', 'backrest'] : ['seat', 'backrest'];
   const dualEngine = status?.dualEngine ?? 'ml';
-  // In dual mode, ML and rule-based read from separate model-meta entries.
+  // In dual mode, ML and rule-based read from separate model-meta entries;
+  // calibrated uses the active profile's meta, sent with the status.
   const modelsKey = mode === 'dual' && dualEngine === 'rule' ? 'dual_rule' : mode;
+  const calibration = status?.calibration;
+  const calibrated = mode === 'dual' && dualEngine === 'calibrated';
+  const modelMeta = calibrated && calibration?.meta ? calibration.meta : models?.[modelsKey];
+  const engines = status?.dualEngines ?? ['ml', 'rule', 'calibrated'];
+  const ENGINE_LABEL = { ml: 'ML (forest)', rule: 'Rule-based', calibrated: 'Calibrated' };
+  // Picking "Calibrated" with nothing calibrated yet starts the calibration.
+  const chooseEngine = (e) => {
+    if (e === 'calibrated' && !calibration?.active) { setCalibOpen(true); return; }
+    setDualEngine(e);
+  };
+  const detectorLine = mode !== 'dual' ? 'ML posture detection'
+    : dualEngine === 'rule' ? 'Rule-based posture detection'
+      : calibrated ? `Calibrated posture detection${calibration?.activeName ? ` (${calibration.activeName})` : ''}`
+        : 'ML posture detection';
   const source = status?.source ?? 'mqtt';
   const linkUp = connected && !!status?.link?.up;
   const deviceUp = linkUp && !!status?.device?.up;
@@ -212,6 +232,20 @@ export default function App() {
               </button>
             ))}
           </div>
+          {mode === 'dual' && models?.dual && (
+            <div className="mobile-detector">
+              <div className="seg seg-full" role="group" aria-label="Posture detector">
+                {['ml', 'rule', 'calibrated'].filter((e) => e === 'calibrated' || engines.includes(e)).map((e) => (
+                  <button key={e} className={dualEngine === e ? 'on' : ''} onClick={() => chooseEngine(e)}>
+                    {e === 'ml' ? 'ML' : e === 'rule' ? 'Rules' : ENGINE_LABEL[e]}
+                  </button>
+                ))}
+              </div>
+              <button className="btn sm calib-launch" onClick={() => setCalibOpen(true)} aria-label="Calibrate">
+                <Icon name="target" size={15} /> {calibration?.active ? 'Recalibrate' : 'Calibrate'}
+              </button>
+            </div>
+          )}
           <div className="view-chips" role="tablist">
             {LIVE_VIEWS.map((v) => (
               <button key={v.id} role="tab" aria-selected={liveView === v.id}
@@ -226,10 +260,11 @@ export default function App() {
             {liveView === 'stats' && <StatsColumn data={data} mode={mode} onReset={resetSession} />}
             {liveView === 'model' && (
               <>
-                <ModelPanel data={data} meta={models?.[modelsKey]} mode={mode} status={status} onCalibrate={setCalibration} />
-                <FeaturePanel data={data} meta={models?.[modelsKey]} mode={mode} />
+                <ModelPanel data={data} meta={modelMeta} mode={mode} status={status} onCalibrate={setCalibration} />
+                <FeaturePanel data={data} meta={modelMeta} mode={mode} />
               </>
             )}
+            {liveView === 'trend' && <PostureTimeline rows={rows} alerts={alerts} mode={mode} />}
             {liveView === 'trend' && <LineGraph history={history} data={data} mode={mode} />}
             {liveView === 'data' && <DataLog rows={rows} alerts={alerts} mode={mode} source={source} />}
           </div>
@@ -241,7 +276,7 @@ export default function App() {
           <div className="live-toolbar">
             <span className="brand-sub">
               {mode === 'dual' ? '10 × 10 seat + 4 × 4 backrest' : '10 × 10 pressure matrix'} ·{' '}
-              {mode === 'dual' && dualEngine === 'rule' ? 'Rule-based posture detection' : 'ML posture detection'}
+              {detectorLine}
             </span>
             <div className="toolbar-controls">
               <div className="control-group" role="group" aria-label="Mat placement">
@@ -255,16 +290,20 @@ export default function App() {
                 </div>
               </div>
 
-              {mode === 'dual' && models?.dual_rule && (
+              {mode === 'dual' && models?.dual && (
                 <div className="control-group" role="group" aria-label="Posture detector">
                   <span className="control-label">Detector</span>
                   <div className="seg">
-                    {['ml', 'rule'].map((e) => (
-                      <button key={e} className={dualEngine === e ? 'on' : ''} onClick={() => setDualEngine(e)}>
-                        {e === 'ml' ? 'ML (forest)' : 'Rule-based'}
+                    {['ml', 'rule', 'calibrated'].filter((e) => e === 'calibrated' || engines.includes(e)).map((e) => (
+                      <button key={e} className={dualEngine === e ? 'on' : ''} onClick={() => chooseEngine(e)}
+                        title={e === 'calibrated' && !calibration?.active ? 'Not calibrated yet: click to calibrate' : undefined}>
+                        {ENGINE_LABEL[e]}
                       </button>
                     ))}
                   </div>
+                  <button className="btn sm calib-launch" onClick={() => setCalibOpen(true)}>
+                    <Icon name="target" size={14} /> {calibration?.active ? 'Recalibrate' : 'Calibrate'}
+                  </button>
                 </div>
               )}
 
@@ -285,12 +324,14 @@ export default function App() {
             </div>
           </div>
 
+          <PostureTimeline rows={rows} alerts={alerts} mode={mode} />
+
           <div className="dashboard-grid">
             <Heatmap frameRef={frameRef} trailRef={trailRef} data={data} mat={mode} onTare={tare} onFlip={flip} />
             <PostureModel posture={posture} mode={mode} frameRef={frameRef} />
             <StatsColumn data={data} mode={mode} onReset={resetSession} />
-            <ModelPanel data={data} meta={models?.[modelsKey]} mode={mode} status={status} onCalibrate={setCalibration} />
-            <FeaturePanel data={data} meta={models?.[modelsKey]} mode={mode} />
+            <ModelPanel data={data} meta={modelMeta} mode={mode} status={status} onCalibrate={setCalibration} />
+            <FeaturePanel data={data} meta={modelMeta} mode={mode} />
             <LineGraph history={history} data={data} mode={mode} />
             <DataLog rows={rows} alerts={alerts} mode={mode} source={source} />
           </div>
@@ -306,10 +347,15 @@ export default function App() {
         <SettingsTab isMobile={isMobile} status={status} models={models} data={data} connected={connected}
           prefs={prefs} setPrefs={setPrefs} install={install} onTab={setTab}
           setAlertConfig={setAlertConfig} testAlert={testAlert} simulateAlert={simulateAlert} resetSession={resetSession} clearAlerts={clearAlerts}
-          setMode={setMode} setDualEngine={setDualEngine} setSource={setSource} tare={tare} setCalibration={setCalibration} />
+          setMode={setMode} setDualEngine={setDualEngine} setSource={setSource} tare={tare} setCalibration={setCalibration}
+          onCalibrate={() => setCalibOpen(true)} calibUse={calibUse} calibDelete={calibDelete} />
       )}
 
       {nav('bottom-nav')}
+
+      <CalibrationWizard open={calibOpen} onClose={() => setCalibOpen(false)} status={status} data={data}
+        frameRef={frameRef} progress={calibProgress} result={calibResult} actions={calibActions}
+        setMode={setMode} tare={tare} />
 
       <Toasts toasts={toasts} onDismiss={dismissToast} onSnooze={snoozeAlerts} onOpen={() => setTab('alerts')} />
     </div>

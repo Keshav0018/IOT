@@ -16,7 +16,8 @@ import { rampColor } from './Heatmap';
      knee   extra knee bend: + tucks the feet back, − pushes them forward
      cross  +1 left leg over right, −1 right over left
      view   camera angle that shows this posture best (0 = front, π/2 = side)
-     lookY  height the camera aims at (higher when standing) */
+     lookY  height the camera aims at (higher when standing); the camera
+            itself stays at one height */
 const POSES = {
   upright:         { hinge: -0.04, view: 0.62 },
   lean_left:       { hinge: 0.02, flex: 0.04, bend: 0.42, view: 0.32 },
@@ -118,6 +119,27 @@ function reach(arm, fore, hand, target) {
   _v1.subVectors(_c, _a); _v2.subVectors(target, _a);
   _n.crossVectors(_v1, _v2);
   if (_n.lengthSq() > 1e-12) turn(arm, _n.normalize(), _v1.angleTo(_v2));
+}
+
+/* Floor heights of the ankle and toe joints in the upright seated pose, whose
+   feet sit flat on the floor. Every seated pose is brought back to these. */
+const ANKLE_Y = 0.127, TOE_Y = 0.042;
+
+/** Swings `bone` about the sideways axis until `tip` is at height `y`, keeping
+ *  the tip on the side it already points to. Returns the angle turned.
+ *  `weight` blends from no change (0) to fully planted (1). */
+function plant(bone, tip, y, weight, onlyDown = false) {
+  if (!bone || !tip || weight < 0.01) return 0;
+  bone.getWorldPosition(_a); tip.getWorldPosition(_b);
+  if (onlyDown && _b.y <= y) return 0;
+  const dy = _b.y - _a.y, dz = _b.z - _a.z;
+  const r = Math.hypot(dy, dz);
+  if (r < 1e-6) return 0;
+  const now = Math.atan2(dz, -dy);                       // 0 = straight down, + = forward
+  const want = Math.sign(now || 1) * Math.acos(THREE.MathUtils.clamp((_a.y - y) / r, -1, 1));
+  const angle = (now - want) * weight;
+  turn(bone, AX, angle);
+  return angle;
 }
 
 /** Turns a bone so the direction from it to `tip` becomes `dir`. */
@@ -232,6 +254,20 @@ function Character({ posture }) {
       turn(up, AX, -c.hinge * s + c.thigh * s - 0.34 * over);
       turn(up, AY, -side * 0.4 * over);
       turn(low, AX, c.knee * s - 0.45 * over);
+    }
+    // Feet stay on the floor: a knee or thigh change would otherwise swing
+    // them up into the air. The shin turns until the ankle is at floor
+    // height, then the foot levels so the toes touch too. The crossed-over
+    // leg is left in the air, as it should be.
+    for (const [side, up, low, foot, toe] of [[1, B.LeftUpLeg, B.LeftLeg, B.LeftFoot, B.LeftToeBase], [-1, B.RightUpLeg, B.RightLeg, B.RightFoot, B.RightToeBase]]) {
+      const w = s * (1 - Math.min(1, Math.max(c.cross * side, 0)));
+      if (!up || !low || !foot) continue;
+      // A knee raised higher than the shin is long can't reach the floor:
+      // drop the thigh first, just enough to let the foot land.
+      const shin = low.getWorldPosition(_a).distanceTo(foot.getWorldPosition(_b));
+      plant(up, low, ANKLE_Y + 0.96 * shin, w, true);
+      plant(low, foot, ANKLE_Y, w);
+      plant(foot, toe, TOE_Y, w);
     }
     // Arms: hanging when standing; seated, each hand is placed back on its
     // thigh (after the legs are posed) so it never sinks into the leg.
@@ -620,12 +656,13 @@ function CameraRig({ posture, controls }) {
   const goal = useMemo(() => new THREE.Vector3(), []);
   const look = useMemo(() => new THREE.Vector3(0, LOOK_Y, LOOK_Z), []);
   const lookGoal = useMemo(() => new THREE.Vector3(), []);
+  const orbit = useRef(null);   // { ang, dist, y }: where the camera is on its circle
 
   useEffect(() => {
     const c = controls.current;
     if (!c) return undefined;
     c.target.copy(look);
-    const hold = () => { userUntil.current = Infinity; };
+    const hold = () => { userUntil.current = Infinity; orbit.current = null; };
     const release = () => { userUntil.current = performance.now() + 8000; };
     c.addEventListener('start', hold);
     c.addEventListener('end', release);
@@ -640,13 +677,50 @@ function CameraRig({ posture, controls }) {
     look.lerp(lookGoal, k);
     const aspect = size.width / Math.max(size.height, 1);
     const dist = Math.max(CAM_DIST, SCENE_W / (2 * Math.tan(HALF_FOV) * aspect));
-    goal.set(Math.sin(pose.view) * dist, CAM_Y + (look.y - LOOK_Y), LOOK_Z + Math.cos(pose.view) * dist);
-    camera.position.lerp(goal, k);
+    // Swing around the chair on a level circle, easing angle, distance and
+    // height separately. Easing the position in a straight line cut across
+    // the circle, so the camera dipped in and looked down mid-swing.
+    if (!orbit.current) {
+      const dx = camera.position.x - look.x, dz = camera.position.z - look.z;
+      orbit.current = { ang: Math.atan2(dx, dz), dist: Math.hypot(dx, dz), y: camera.position.y };
+    }
+    const o = orbit.current;
+    const turnBy = Math.atan2(Math.sin(pose.view - o.ang), Math.cos(pose.view - o.ang));   // shortest way round
+    o.ang += turnBy * k;
+    o.dist = lerp(o.dist, dist, k);
+    o.y = lerp(o.y, CAM_Y, k);
+    goal.set(Math.sin(o.ang) * o.dist, o.y, LOOK_Z + Math.cos(o.ang) * o.dist);
+    camera.position.copy(goal);
     controls.current?.target.copy(look);
     camera.lookAt(look);
     controls.current?.update();
   });
   return null;
+}
+
+/** A soft round patch of floor under the chair, fading out at the edge, so
+ *  the sitter is plainly on the ground rather than floating in space. */
+function Floor() {
+  const tex = useMemo(() => {
+    const n = 256, cv = document.createElement('canvas');
+    cv.width = cv.height = n;
+    const g = cv.getContext('2d');
+    const grad = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
+    grad.addColorStop(0, 'rgba(188,178,160,0.85)');
+    grad.addColorStop(0.5, 'rgba(204,196,181,0.6)');
+    grad.addColorStop(1, 'rgba(226,221,210,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, n, n);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, []);
+  return (
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0.1]} renderOrder={-1}>
+      <circleGeometry args={[1.5, 64]} />
+      <meshBasicMaterial map={tex} transparent depthWrite={false} toneMapped={false} />
+    </mesh>
+  );
 }
 
 function SceneLighting() {
@@ -704,6 +778,7 @@ export default function PostureModel({ posture, mode = 'seat', frameRef }) {
               <Character posture={pose} />
             </ModelBoundary>
           </Suspense>
+          <Floor />
           <ContactShadows position={[0, 0.001, 0]} opacity={0.42} scale={3} blur={2.4}
             far={1.4} resolution={512} color="#1E2A3B" />
           <OrbitControls

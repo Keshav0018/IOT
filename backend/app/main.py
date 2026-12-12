@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from . import ai
 from .alerts import AlertEngine
+from .calibration import Calibration
 from .config import DUAL_ENGINES, MODES, REPO_DIR, SOURCES, settings
 from .ml import load_models
 from .pipeline import Pipeline, RawFrame
@@ -74,6 +75,12 @@ class Hub:
         self.models = load_models(settings.seat_path, settings.backrest_path, settings.dual_path)
         self.pipeline = Pipeline(settings, self.models)
         self.alerts = AlertEngine()
+        # Personal calibration (Seat + back): profiles live in backend/profiles/.
+        self.calib = Calibration(Path(__file__).resolve().parent.parent / "profiles", self.models["dual"]) \
+            if "dual" in self.models else None
+        self._apply_calibration()
+        if self.calib and self.calib.engine_on and "dual_calib" in self.models:
+            self.pipeline.set_dual_engine("calibrated")
         self.clients: set[WebSocket] = set()
         self.source: Source | None = None
         self.source_kind = settings.source
@@ -87,6 +94,17 @@ class Hub:
         # 1 Hz data log: the last 2 hours of rows, for the live table and exports.
         self.log: deque[dict] = deque(maxlen=LOG_MAX_ROWS)
         self._last_row_t = 0.0
+
+    def _apply_calibration(self) -> None:
+        """Register the active profile as the "calibrated" detector (or remove it)."""
+        det = self.calib.detector() if self.calib else None
+        if det is None:
+            self.models.pop("dual_calib", None)
+            if self.pipeline.dual_engine == "calibrated":
+                self.pipeline.set_dual_engine("ml")
+        else:
+            self.models["dual_calib"] = det
+            self.pipeline.refresh_model()
 
     # ── sources ──
     def _submit(self, frame: RawFrame) -> None:
@@ -159,6 +177,12 @@ class Hub:
             self._fresh.set()
             for alert in self.alerts.update(out):
                 await self.broadcast(alert)
+            if self.calib and self.calib.take is not None:
+                prog = self.calib.feed(out)
+                if prog:
+                    await self.broadcast(prog)
+                    if prog.get("done"):
+                        await self.broadcast_status(force=True)
             now = time.time()
             if now - self._last_row_t >= LOG_STEP_S:
                 self._last_row_t = now
@@ -192,7 +216,12 @@ class Hub:
             **st,
             "mode": p.mode,
             "dualEngine": p.dual_engine,
-            "dualEngines": [e for e in DUAL_ENGINES if e == "ml" or "dual_rule" in self.models],
+            "dualEngines": [e for e in DUAL_ENGINES
+                            if e == "ml" or (e == "rule" and "dual_rule" in self.models)
+                            or (e == "calibrated" and self.calib is not None)],
+            "calibration": ({**self.calib.status(),
+                             "meta": self.models["dual_calib"].meta() if "dual_calib" in self.models else None}
+                            if self.calib else None),
             "taring": p.taring,
             "tareNote": p.tare_note,
             "orientation": p.orientation[p.mode],
@@ -217,6 +246,47 @@ class Hub:
                 "latest": self.pipeline.latest,
                 "alerts": list(self.alerts.history),
                 "log": list(self.log)[-LOG_HELLO_ROWS:]}
+
+    async def _calib_command(self, kind: str, cmd: dict) -> None:
+        c = self.calib
+        if c is None:
+            raise ValueError("Calibration needs the Seat + back model")
+        if kind == "calibBegin":
+            c.begin()
+        elif kind == "calibRecord":
+            if self.pipeline.mode != "dual":
+                raise ValueError("Switch the mat to Seat + back to calibrate")
+            c.record(cmd["label"], int(cmd.get("round", 1)))
+        elif kind == "calibStop":
+            c.stop()
+        elif kind == "calibCancel":
+            c.cancel()
+        elif kind == "calibTrain":
+            c.training = True
+            await self.broadcast_status(force=True)
+            try:
+                report = await asyncio.to_thread(c.train)
+                await self.broadcast({"type": "calibResult", "ok": True, "report": report})
+            except ValueError as e:
+                await self.broadcast({"type": "calibResult", "ok": False, "error": str(e)})
+            finally:
+                c.training = False
+        elif kind == "calibSave":
+            profile = c.save_pending(cmd.get("name", ""))
+            c.use(profile["id"], engine_on=True)
+            self._apply_calibration()
+            self.pipeline.set_dual_engine("calibrated")
+        elif kind == "calibUse":
+            pid = cmd.get("id")
+            c.use(pid, engine_on=bool(pid))
+            self._apply_calibration()
+            if pid:
+                self.pipeline.set_dual_engine("calibrated")
+        elif kind == "calibDelete":
+            c.delete(cmd["id"])
+            self._apply_calibration()
+        else:
+            raise ValueError(f"unknown command {kind!r}")
 
     async def broadcast_status(self, force: bool = False) -> None:
         st = self.status()
@@ -246,6 +316,10 @@ class Hub:
             p.set_mode(cmd["mode"])
         elif kind == "setDualEngine":
             p.set_dual_engine(cmd["engine"])
+            if self.calib and self.calib.active:
+                self.calib.use(self.calib.active, engine_on=cmd["engine"] == "calibrated")
+        elif isinstance(kind, str) and kind.startswith("calib"):
+            await self._calib_command(kind, cmd)
         elif kind == "setSource":
             await self.set_source(cmd["source"])
         elif kind == "tare":

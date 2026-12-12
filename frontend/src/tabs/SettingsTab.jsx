@@ -140,7 +140,7 @@ function Detail({ id, ...p }) {
 }
 
 /* ── Device & sensors ── */
-function DeviceSettings({ status, models, data, connected, setMode, setDualEngine, setSource, tare, setCalibration }) {
+function DeviceSettings({ status, models, data, connected, setMode, setDualEngine, setSource, tare, setCalibration, onCalibrate, calibUse, calibDelete }) {
   const mode = status?.mode ?? 'dual';
   const source = status?.source;
   const hardware = source === 'mqtt' || source === 'direct';
@@ -166,13 +166,24 @@ function DeviceSettings({ status, models, data, connected, setMode, setDualEngin
           options={modes.map((m) => ({ value: m, label: MODE_COPY[m].label, help: MODE_HELP[m] }))} />
       </Group>
 
-      {mode === 'dual' && models?.dual_rule && (
+      {mode === 'dual' && models?.dual && (
         <Group title="Posture detector">
-          <Options value={status?.dualEngine ?? 'ml'} onChange={setDualEngine} options={[
-            { value: 'ml', label: 'ML (random forest)', help: 'Trained on 13 people, the most accurate' },
-            { value: 'rule', label: 'Rule-based', help: 'Simple thresholds you can explain, never invents back contact' },
-          ]} />
+          <Options value={status?.dualEngine ?? 'ml'}
+            onChange={(e) => (e === 'calibrated' && !status?.calibration?.active ? onCalibrate?.() : setDualEngine(e))}
+            options={[
+              { value: 'ml', label: 'ML (random forest)', help: 'Trained on 13 people. Works for anyone, no setup.' },
+              ...(models?.dual_rule ? [{ value: 'rule', label: 'Rule-based', help: 'Simple thresholds you can explain, never invents back contact' }] : []),
+              { value: 'calibrated', label: 'Calibrated (you + model)',
+                help: status?.calibration?.active
+                  ? `Uses “${status.calibration.activeName}” together with the model. Best for you.`
+                  : 'Not set up yet: tap to calibrate (about 4 minutes)' },
+            ]} />
         </Group>
+      )}
+
+      {mode === 'dual' && models?.dual && (
+        <PersonalCalibration calibration={status?.calibration} engine={status?.dualEngine}
+          onCalibrate={onCalibrate} calibUse={calibUse} calibDelete={calibDelete} />
       )}
 
       <Group title="Calibration">
@@ -198,6 +209,59 @@ function DeviceSettings({ status, models, data, connected, setMode, setDualEngin
         )}
       </Group>
     </>
+  );
+}
+
+/* Saved posture calibrations: one per person. */
+function PersonalCalibration({ calibration, engine, onCalibrate, calibUse, calibDelete }) {
+  const [confirm, setConfirm] = useState(null);
+  const profiles = calibration?.profiles ?? [];
+  const active = calibration?.active;
+  return (
+    <Group title="Personal calibration"
+      note="Teach the detector how you sit: copy 9 postures twice while the app records. Saved on this laptop only.">
+      {profiles.length === 0 && (
+        <div className="set-item">
+          <div>
+            <div className="rule-label">No calibration yet</div>
+            <div className="rule-help">Takes about 4 minutes. Makes detection fit your body and your mat setup.</div>
+          </div>
+        </div>
+      )}
+      {profiles.map((pr) => (
+        <div key={pr.id} className="set-item calib-profile">
+          <div>
+            <div className="rule-label">
+              {pr.name}{pr.id === active && <span className="calib-active-tag">{engine === 'calibrated' ? 'In use' : 'Selected'}</span>}
+            </div>
+            <div className="rule-help">
+              {pr.accuracy != null ? `${Math.round(pr.accuracy * 100)}% in its test` : 'Not tested'}
+              {pr.created ? ` · ${new Date(pr.created * (pr.created < 1e12 ? 1000 : 1)).toLocaleDateString()}` : ''}
+            </div>
+          </div>
+          <div className="calib-profile-actions">
+            {confirm === pr.id ? (
+              <>
+                <button className="btn sm" onClick={() => setConfirm(null)}>Keep</button>
+                <button className="btn sm danger" onClick={() => { calibDelete(pr.id); setConfirm(null); }}>Delete</button>
+              </>
+            ) : (
+              <>
+                {(pr.id !== active || engine !== 'calibrated') && <button className="btn sm" onClick={() => calibUse(pr.id)}>Use</button>}
+                <button className="icon-btn" aria-label={`Delete ${pr.name}`} onClick={() => setConfirm(pr.id)}><Icon name="trash" size={16} /></button>
+              </>
+            )}
+          </div>
+        </div>
+      ))}
+      <div className="set-item">
+        <div>
+          <div className="rule-label">{profiles.length ? 'Calibrate again' : 'Calibrate now'}</div>
+          <div className="rule-help">Guided, step by step. A figure shows each posture to copy.</div>
+        </div>
+        <button className="btn primary" onClick={onCalibrate}><Icon name="target" size={16} /> Start</button>
+      </div>
+    </Group>
   );
 }
 

@@ -10,6 +10,9 @@ Thumbs.db
 .env.*
 !.env.example
 
+# Personal posture calibrations (one person's sitting data)
+backend/profiles/
+
 # Logs
 *.log
 

@@ -29,6 +29,8 @@ export function usePostureSocket({ onAlert } = {}) {
   const [error, setError] = useState(null);
   const [alerts, setAlerts] = useState([]);       // newest first
   const [rows, setRows] = useState([]);           // 1 Hz data log, oldest first
+  const [calibProgress, setCalibProgress] = useState(null);   // the take being recorded
+  const [calibResult, setCalibResult] = useState(null);       // last training report
   const onAlertRef = useRef(onAlert);
   onAlertRef.current = onAlert;
 
@@ -154,6 +156,8 @@ export function usePostureSocket({ onAlert } = {}) {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'frame') onFrame(msg);
         else if (msg.type === 'status') setStatus(msg);
+        else if (msg.type === 'calib') setCalibProgress(msg);
+        else if (msg.type === 'calibResult') setCalibResult({ ...msg, at: Date.now() });
         else if (msg.type === 'row') setRows((prev) => (prev.length >= MAX_ROWS ? [...prev.slice(-MAX_ROWS + 1), msg.row] : [...prev, msg.row]));
         else if (msg.type === 'alert') {
           setAlerts((prev) => [msg, ...prev].slice(0, MAX_ALERTS));
@@ -200,7 +204,16 @@ export function usePostureSocket({ onAlert } = {}) {
     clearAlerts:    useCallback(() => { send('clearAlerts'); setAlerts([]); }, [send]),
     testAlert:      useCallback(() => send('testAlert'), [send]),
     simulateAlert:  useCallback((kind) => send('simulateAlert', { kind }), [send]),
+    // Personal calibration (Seat + back)
+    calibBegin:     useCallback(() => { setCalibProgress(null); setCalibResult(null); send('calibBegin'); }, [send]),
+    calibRecord:    useCallback((label, round) => { setCalibProgress(null); send('calibRecord', { label, round }); }, [send]),
+    calibStop:      useCallback(() => send('calibStop'), [send]),
+    calibTrain:     useCallback(() => { setCalibResult(null); send('calibTrain'); }, [send]),
+    calibSave:      useCallback((name) => send('calibSave', { name }), [send]),
+    calibCancel:    useCallback(() => send('calibCancel'), [send]),
+    calibUse:       useCallback((id) => send('calibUse', { id }), [send]),
+    calibDelete:    useCallback((id) => send('calibDelete', { id }), [send]),
   };
 
-  return { connected, status, models, data, history, error, alerts, rows, frameRef, trailRef, ...actions };
+  return { connected, status, models, data, history, error, alerts, rows, calibProgress, calibResult, frameRef, trailRef, ...actions };
 }

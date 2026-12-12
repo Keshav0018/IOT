@@ -157,6 +157,20 @@ When you're done, run `npm run build` so that port 3000 serves the new version.
 
 ---
 
+## Calibrate to your body (Calibrated mode)
+
+Needs the **real mat** in **Seat + back** (the simulator plays its own script and can't follow the steps).
+
+1. Live tab → **Detector** → **Calibrated**, or press **Calibrate**. (Also under Settings → Device & sensors.)
+2. **Stand up**: the mat zeroes itself, then sit down.
+3. For each of the 9 postures, **copy the 3D figure**, press **I'm in position: start**, and hold still while the ring fills (10 s). The ring pauses and tells you what to fix if you're not in position (e.g. "Move your back off the backrest").
+4. **Round 2**: stand up, sit down, and do them once more (8 s each). This round is used to test the calibration fairly.
+5. Check the results (**Calibrated vs Model only**). Press **Redo** for any posture marked weak, then **Save and turn on**.
+
+Calibrations are saved in `backend/profiles/` (git-ignored, one file per person). Switch or delete them in Settings → Device & sensors → Personal calibration. Switch back to **ML** at any time.
+
+---
+
 ## 5. All settings
 
 Put any of these in `backend/.env` (one `NAME=value` per line), or in front of the command: `SOURCE=sim MAT_MODE=seat .venv/bin/python -m app`. Values set in the shell win over the file.

@@ -147,4 +147,4 @@ settings = Settings()
 
 MODES = ("seat", "backrest", "dual")
 SOURCES = ("mqtt", "direct", "sim", "replay")
-DUAL_ENGINES = ("ml", "rule")
+DUAL_ENGINES = ("ml", "rule", "calibrated")

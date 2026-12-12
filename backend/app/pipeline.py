@@ -115,6 +115,8 @@ class Pipeline:
     def model(self) -> PostureModel:
         if self.mode == "dual" and self.dual_engine == "rule" and "dual_rule" in self.models:
             return self.models["dual_rule"]
+        if self.mode == "dual" and self.dual_engine == "calibrated" and "dual_calib" in self.models:
+            return self.models["dual_calib"]
         return self.models[self.mode]
 
     def set_mode(self, mode: str) -> None:
@@ -129,12 +131,19 @@ class Pipeline:
     def set_dual_engine(self, engine: str) -> None:
         if engine not in DUAL_ENGINES:
             raise ValueError(f"engine must be one of {DUAL_ENGINES}")
+        if engine == "calibrated" and "dual_calib" not in self.models:
+            raise ValueError("Calibrate first: no calibration profile is active")
         if engine != self.dual_engine:
             self.dual_engine = engine
             if self.mode == "dual":
                 self._reset_tracking()
                 self.reset_session()
             log.info("Dual engine → %s (%s)", engine, self.model.bundle["model"])
+
+    def refresh_model(self) -> None:
+        """The active model object was swapped (e.g. another calibration profile)."""
+        if self.mode == "dual":
+            self._reset_tracking()
 
     def set_orientation(self, transpose=None, flip_rows=None, flip_cols=None) -> dict:
         o = self.orientation[self.mode]
